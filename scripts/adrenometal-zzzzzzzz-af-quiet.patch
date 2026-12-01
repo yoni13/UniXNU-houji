@@ -1,10 +1,11 @@
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
-@@ -140,6 +140,21 @@
+@@ -139,6 +139,21 @@
+     if (!wrote) return 0x6E52;
      if (!restored) return 0x6E53;
      return 0x6E42;
- }
++}
 +// houji afq=1: one instruction word of the running shared cache replaced (`original` must be there; 0x6E6x results).
 +[[maybe_unused]] static unsigned patchCodeWord(uintptr_t site, uint32_t original, uint32_t replacement) {
 +    uint32_t word = 0;
@@ -19,11 +20,10 @@ diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
 +    if (!wrote) return 0x6E64;
 +    if (!restored) return 0x6E65;
 +    return 0x6E62;
-+}
+ }
  // Every process other than the render server: the same runtime on its own connection, with none of the render server's threads (no
  // display hand-off, telemetry, benchmark or cache export). Its shader cache lives in its own cache or temp directory.
- // The reason a client's device failed, as a text line the driver keeps per process (the render server's report row is rewritten every ten seconds):
-@@ -432,6 +447,16 @@
+@@ -432,6 +447,21 @@
              return device;
          }
  #else
@@ -35,7 +35,12 @@ diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
 +        if (bootArgSet("afq=1"))
 +            if (void *qc = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
 +                const uintptr_t at = (uintptr_t)ptrauth_strip(qc, ptrauth_key_function_pointer);
-+                if (!((at ^ 0x1845ce544) & 0x3fff)) (void)patchCodeWord(0x199305184 + (at - 0x1845ce544), 0xd503237f, 0xd65f03c0);
++                if (!((at ^ 0x1845ce544) & 0x3fff)) {
++                    (void)patchCodeWord(0x199305184 + (at - 0x1845ce544), 0xd503237f, 0xd65f03c0);
++                    // The same flips also reach UIKit from the dictation connection's other sources (offline dictation, languages):
++                    // -[UIDictationConnection dictationConnnectionDidChangeAvailability:] (UIKitCore 0x1857096bc, ldr x8, [x0, #0x30]) returns.
++                    (void)patchCodeWord(0x1857096bc + (at - 0x1845ce544), 0xf9401808, 0xd65f03c0);
++                }
 +            }
          if (!nativeIsRenderServer()) return device = clientDevice(port);
  #endif
