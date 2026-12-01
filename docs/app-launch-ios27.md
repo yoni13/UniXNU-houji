@@ -178,3 +178,32 @@ Findings:
 - **Where Settings stands:** the zoom runs 100-113 fps cold and 85-99 warm with its clocks at top; its missed frames come from
   SpringBoard main's first-frame work and from the widget/daemon activity a launch sets off, not from the clocks. No zero-build
   knob reaches 120 fps. `p7cap 3053` while cpu7's first step applies is the one candidate (cold first frame), unconfirmed.
+
+## What an app launch starts, and the restart loops behind it (2026-12-01)
+
+- **A cold Settings launch** (user446, console `ps` before and 6 s after, `t-launch-procs.sh`): 14 new processes, Preferences and the
+  services its first scene asks for (iconservicesagent, momentsd, intelligencetasksd, biomesyncd, featureaccessd, misagent, ...),
+  none of which exit within 30 s of going home; a second cold launch starts 6 (the rest stay). Its main thread (`ustack`, 3 launches)
+  runs ~40 % of the first 2 s, mostly SwiftUI/AttributeGraph and the allocator; screenshots: the home screen at +1.2 s, Settings drawn
+  by +2.3 s. That is the app's own work: nothing to remove without changing what Settings shows.
+- **What ran beside it, all the time:** four launchd jobs that only restart in a loop on this phone, each start a fork, an xpcproxy
+  exec and a dyld shared region unnest: `fairplayd.H2` (KeepAlive, exits at once: 30 starts in 520 s, root449), `fskitd` (KeepAlive
+  on a path state: 31 in 491 s, root451), `aonsensed` (always-on sensing with no sensor, KeepAlive on failure: 16-17 a boot) and
+  `watchdogd` (matched on IOWatchdog, no hardware watchdog: 50 starts in root445).
+- **The seed's disabled.plist never applied:** `BootWatchdogPolicy.c` rewrites `/private/var/db/com.apple.xpc.launchd/disabled.plist`
+  on every boot (`O_TRUNC`), and runs on every boot because the built-in boot arguments always set `disable-jobs=com.apple.cameracaptured`.
+  The 42 labels of the lean seeds' list (analyticsd, PerfPowerServices, searchd, locationd, ...) run (root454's file, read with
+  console `cat`: cameracaptured, the `lj` jobs and launchd's own dhcp6d, bootpd, ftp-proxy-embedded). Not restored: the list also
+  holds Spotlight's searchd and locationd, whose loss would remove features.
+- **`lj=1`** (opt-in, 5 bytes, kernel `f351fc5`): the policy adds watchdogd (its `disable-watchdogd` switch) and fairplayd.H2, fskitd,
+  aonsensed. root454 and root455 (`tt=1 hs=9 gp=0 tp=1 lj=1`, 989 bytes, seed leanlc46): the kernel logs "HOUJI LJ: disabled ...",
+  0 starts of all four in 448 and 566 s; process starts (dyld unnest lines) 26.1 and 30.8 a minute after boot, against 41.0-41.4
+  without (root449, root451); geod, assetsd, linkd, locationd, searchd still run; hangs 0, faults 0, no backboardd or SpringBoard
+  crash; peaks 67.6 / 57.1 C. Boot-time crash bursts of wallpaper and speech extensions (WeatherPoster 15-19 in some boots,
+  three speech units once in root454) come with or without it.
+- **Also built:** `xfp=1` (kernel `bed9522`) mounts a signed copy of the stock launchd cache less those jobs (`ngpu/xpc-fp`, seeds
+  leanlc48/49): it works (root451, root453) but needs a re-signed cache per change; `lj=1` does the same through launchd's own
+  disabled list. Reset boots no longer pass `houji_no_posters=1` (`t-root198.sh POSTERS_KILL=1` to keep it): on the 8 GiB layout
+  killing the poster extensions only made PosterBoard start them again (root447/448: ~60 kills, MercuryPosterExtension 16-18 starts).
+- **Settings launch with it** (root453-455): cold first frame 255-462 ms, warm 7-77 ms, zoom 78-107 fps: the same band as before
+  (root445: cold 264-370, warm 0-77, 74-113 fps). The loops cost background CPU and process churn, not the launch's critical path.
