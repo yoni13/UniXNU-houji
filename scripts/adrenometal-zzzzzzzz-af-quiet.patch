@@ -23,16 +23,20 @@ diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
  // Every process other than the render server: the same runtime on its own connection, with none of the render server's threads (no
  // display hand-off, telemetry, benchmark or cache export). Its shader cache lives in its own cache or temp directory.
  // The reason a client's device failed, as a text line the driver keeps per process (the render server's report row is rewritten every ten seconds):
-@@ -517,6 +532,12 @@
-             gpu->mark(writeTask(L->fp16Min + slide, &never, sizeof never) ? 0x6E02 : 0x6EF2);
-             const uint8_t off = 0;
-             gpu->mark(writeTask(L->options + L->mirroring + slide, &off, sizeof off) ? 0x6E03 : 0x6EF3);
-+            // houji afq=1 (24B156 only): -[AFNetworkAvailability _notifyObservers] (AssistantServices 0x199305184) returns at once.
-+            // Offline, Siri's network availability flips between its path monitor (path satisfiable) and its live check (no DNS in
-+            // the network information state) many times a second; every flip makes UIKit's dictation controller rebuild the keyboard
-+            // dock on the main thread, so any app with the keyboard up ran at 100 % of a core and took typed keys seconds late
-+            // (Preferences joining Wi-Fi, root459). Dictation and Siri are off on this phone: nothing else observes it.
-+            if (L == &kLayouts[1] && bootArgSet("afq=1")) gpu->mark(patchCodeWord(0x199305184 + slide, 0xd503237f, 0xd65f03c0));
-             if (!strcmp(getprogname(), "backboardd") && bootArgSet("fb-bgra=1")) {
-                 gpu->mark(patchFramebufferBranch(L->branch + slide, L->branchWord));
-                 if (L->branch2) gpu->mark(patchFramebufferBranch(L->branch2 + slide, L->branch2Word) | 0x100);   // 0x6F4x: the second branch
+@@ -432,6 +447,16 @@
+             return device;
+         }
+ #else
++        // houji afq=1 (24B156 only, every process that opens a device): -[AFNetworkAvailability _notifyObservers] (AssistantServices
++        // 0x199305184) returns at once. Offline, Siri's network availability flips between its path monitor (path satisfiable) and its
++        // live check (no DNS in the network information state) many times a second; every flip made UIKit's dictation controller rebuild
++        // the keyboard dock on the main thread, so an app with the keyboard up ran at 100 % of a core and took typed keys seconds late
++        // (Preferences joining Wi-Fi, root459/461). Dictation and Siri are off on this phone: nothing else observes it.
++        if (bootArgSet("afq=1"))
++            if (void *qc = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
++                const uintptr_t at = (uintptr_t)ptrauth_strip(qc, ptrauth_key_function_pointer);
++                if (!((at ^ 0x1845ce544) & 0x3fff)) (void)patchCodeWord(0x199305184 + (at - 0x1845ce544), 0xd503237f, 0xd65f03c0);
++            }
+         if (!nativeIsRenderServer()) return device = clientDevice(port);
+ #endif
+         // The discovery releases the accelerator port when it is done; the monitor and the scanout client keep using it.
