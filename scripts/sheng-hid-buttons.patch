@@ -54,15 +54,17 @@
          else{
              size=sizeof(descriptor);memcpy(combined,descriptor,size);
              // Default: one device, keyboard collection first, digitizer second (the arrangement whose event driver
-@@ -436,6 +450,7 @@
+@@ -436,6 +450,9 @@
          // and backboardd takes each as the whole touch set, so no two fingers are ever down together for UIKit (no pinch, no
          // multi-finger or system gestures).
          if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);}
-+        if(buttonsOnly)setProperty("Built-In",true);
++        // The phone's own button service is Built-In and Authenticated (kIOHIDAuthenticatedDeviceKey); backboardd keeps the sender's
++        // authenticated flag, which the lock button's routing may test (root463: Built-In alone did not lock).
++        if(buttonsOnly){setProperty("Built-In",true);setProperty("Authenticated",true);}
          if(!IOHIDDevice::start(provider))return false;
          timer=IOTimerEventSource::timerEventSource(this,tick);
          if(!timer || inputLoop->addEventSource(timer)!=kIOReturnSuccess) {
-@@ -460,3 +475,5 @@
+@@ -460,3 +477,5 @@
  OSDefineMetaClassAndStructors(NativeHidInput,IOHIDDevice)
  extern "C" IOService *native_hid_input_allocate(void) {return new NativeHidInput;}
  extern "C" IOService *native_hid_touch_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setTouchOnly();return device;}
