@@ -1,0 +1,106 @@
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -4911,6 +4911,47 @@
+  *
+  * XXX Need to implement uid, gid
+  */
++/*
++ * houji vfl=1 (opt-in diagnostics): opens and renames by the wireless, keychain and preferences daemons that fail (other than
++ * ENOENT), and their created files whose path names Wi-Fi, keychain or known networks, as "HOUJI VFS" kernel lines.
++ */
++static int
++houji_vfs_log_on(void)
++{
++	static int on = -1;
++	if (on < 0) {
++		uint32_t value = 0;
++		on = PE_parse_boot_argn("vfl", &value, sizeof(value)) && value == 1;
++	}
++	return on;
++}
++static void
++houji_vfs_log(const char *what, user_addr_t path, enum uio_seg seg, int flags, int error)
++{
++	if (!houji_vfs_log_on()) {
++		return;
++	}
++	char name[32];
++	proc_selfname(name, sizeof(name));
++	if (strcmp(name, "wifid") && strcmp(name, "securityd") && strcmp(name, "cfprefsd") && strcmp(name, "keybagd")) {
++		return;
++	}
++	char buf[160] = {};
++	size_t len = 0;
++	if (seg == UIO_SYSSPACE) {
++		strlcpy(buf, (const char *)path, sizeof(buf));
++	} else if (copyinstr(path, buf, sizeof(buf) - 1, &len) != 0 && copyinstr(path, buf, sizeof(buf) - 1, &len) != ENAMETOOLONG) {
++		strlcpy(buf, "?", sizeof(buf));
++	}
++	if (error == 0 && !(strnstr(buf, "wifi", sizeof(buf)) || strnstr(buf, "eychain", sizeof(buf)) || strnstr(buf, "nown", sizeof(buf)))) {
++		return;
++	}
++	if (error == ENOENT) {
++		return;
++	}
++	printf("HOUJI VFS: %s[%d] %s %s flags %x error %d\n", name, proc_selfpid(), what, buf, flags, error);
++}
++
+ int
+ open1(vfs_context_t ctx, struct nameidata *ndp, int uflags,
+     struct vnode_attr *vap, fp_initfn_t fp_init, void *initarg, int32_t *retval, int authfd)
+@@ -4974,6 +5015,7 @@
+ 	}
+ 
+ 	if ((error = vn_open_auth(ndp, &flags, vap, authvp))) {
++		houji_vfs_log("open", ndp->ni_dirp, ndp->ni_segflg, flags, error);
+ 		if (authvp != NULLVP) {
+ 			vnode_put(authvp);
+ 		}
+@@ -4993,6 +5035,9 @@
+ 	if (authvp != NULLVP) {
+ 		vnode_put(authvp);
+ 	}
++	if (flags & O_CREAT) {
++		houji_vfs_log("create", ndp->ni_dirp, ndp->ni_segflg, flags, 0);
++	}
+ 
+ 	uu->uu_dupfd = 0;
+ 	vp = ndp->ni_vp;
+@@ -10442,8 +10487,10 @@
+ int
+ rename(__unused proc_t p, struct rename_args *uap, __unused int32_t *retval)
+ {
+-	return renameat_internal(vfs_context_current(), AT_FDCWD, uap->from,
+-	           AT_FDCWD, uap->to, UIO_USERSPACE, 0);
++	int error = renameat_internal(vfs_context_current(), AT_FDCWD, uap->from,
++	    AT_FDCWD, uap->to, UIO_USERSPACE, 0);
++	houji_vfs_log("rename", uap->to, UIO_USERSPACE, 0, error);
++	return error;
+ }
+ 
+ int
+@@ -10457,15 +10504,19 @@
+ 		return EINVAL;
+ 	}
+ 
+-	return renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
+-	           uap->tofd, uap->to, UIO_USERSPACE, uap->flags);
++	int error = renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
++	    uap->tofd, uap->to, UIO_USERSPACE, uap->flags);
++	houji_vfs_log("renamex", uap->to, UIO_USERSPACE, uap->flags, error);
++	return error;
+ }
+ 
+ int
+ renameat(__unused proc_t p, struct renameat_args *uap, __unused int32_t *retval)
+ {
+-	return renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
+-	           uap->tofd, uap->to, UIO_USERSPACE, 0);
++	int error = renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
++	    uap->tofd, uap->to, UIO_USERSPACE, 0);
++	houji_vfs_log("renameat", uap->to, UIO_USERSPACE, 0, error);
++	return error;
+ }
+ 
+ /*

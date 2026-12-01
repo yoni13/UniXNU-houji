@@ -17,3 +17,4 @@ houji-bootstrap-identity-2gib.patch
 houji-bind-cpu.patch
 houji-kev-cluster.patch
 houji-dp-ignore.patch
+houji-vfs-log.patch
