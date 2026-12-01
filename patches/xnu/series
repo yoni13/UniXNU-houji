@@ -16,3 +16,4 @@ houji-wifi-userspace.patch
 houji-bootstrap-identity-2gib.patch
 houji-bind-cpu.patch
 houji-kev-cluster.patch
+houji-dp-ignore.patch

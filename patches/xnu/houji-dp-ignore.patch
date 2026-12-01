@@ -1,0 +1,56 @@
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -5263,6 +5263,25 @@
+  * XXX:		We should enummerate the possible errno values here, and where
+  *		in the code they originated.
+  */
++
++/*
++ * houji dpn=1 (opt-in): a requested data-protection class is not applied. This phone's Data volume is not content protected
++ * (no SEP), and APFS refuses opens and class changes for classes A and B on it ("rejecting class open (class 2) because we're
++ * not content protected"), so files written that way were never saved: the wireless daemon's known networks after a join
++ * (root467). With it they are created with the volume's default class, as every other file there.
++ */
++int houji_dp_ignore(void);
++int
++houji_dp_ignore(void)
++{
++	static int ignore = -1;
++	if (ignore < 0) {
++		uint32_t value = 0;
++		ignore = PE_parse_boot_argn("dpn", &value, sizeof(value)) && value == 1;
++	}
++	return ignore;
++}
++
+ int
+ open_extended(proc_t p, struct open_extended_args *uap, int32_t *retval)
+ {
+@@ -5341,7 +5360,7 @@
+ 	 */
+ 	if (flags & O_CREAT) {
+ 		/* lower level kernel code validates that the class is valid before applying it. */
+-		if (class != PROTECTION_CLASS_DEFAULT) {
++		if (class != PROTECTION_CLASS_DEFAULT && !houji_dp_ignore()) {
+ 			/*
+ 			 * PROTECTION_CLASS_DEFAULT implies that we make the class for this
+ 			 * file behave the same as open (2)
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -4572,7 +4572,13 @@
+ 		VATTR_INIT(&va);
+ 		VATTR_SET(&va, va_dataprotect_class, tmp);
+ 
+-		error = VNOP_SETATTR(vp, &va, ctx);
++		/* houji dpn=1: no class change on a volume without content protection (houji_dp_ignore, vfs_syscalls.c). */
++		extern int houji_dp_ignore(void);
++		if (houji_dp_ignore() && !(vfs_flags(vnode_mount(vp)) & MNT_CPROTECT)) {
++			error = 0;
++		} else {
++			error = VNOP_SETATTR(vp, &va, ctx);
++		}
+ 
+ 		vnode_put(vp);
+ 		break;
