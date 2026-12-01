@@ -1341,3 +1341,27 @@ census notes, console `notes`; GPU userspace gpu17, seed leanlc15; `t-census.sh`
   counts BoCpuMap refusals (console `vm`); root192/193 saw none, and no view refusals.
 - backboardd EXC_GUARD code 0x105 (root193, during Control Center repetitions): not analysed yet.
 - A home-button press (console `home`) starts the app-close animation 0.8-1.1 s late; the tests close with a bottom-edge swipe.
+- **Touch to draw: the touch poll, and `tp=N`** (kernel `a94f7a4`; root446, `tt=1 hs=9 gp=0 tp=1`, `HTC=1`, 984 bytes, seed leanlc46):
+  - *Where a touch waits* (sources): the touch controller's worker (`HoujiTouch.cpp`) checks the controller's interrupt line every
+    `houji_touch_poll_ms` (default 10) and sleeps a whole interval again after each frame it reads. From there the path is
+    event-driven: `houji_touch_contact` publishes the contacts and calls NativeHidInput's sink, which runs `touchSend` (one HID
+    report) on its work loop at once; backboardd gets it from the HID event system. So at the default a contact waited 0-10 ms
+    (about 5 on average) before anything saw it, and reports reached backboardd at most 100 times a second, under the panel's
+    120 Hz: a finger-tracking animation could change at most 100 times a second whatever the frame rate.
+  - *`tp=N`* (opt-in, 5 bytes): poll every N ms (1-10) and check the line again at once after a frame read (at most 8 frames back to
+    back), so frames the controller queued are not held an interval each. root446 `tp=1`: the worker logs "poll 1 ms, re-checked
+    after each frame (tp)", 8875 loops in 10.07 s (881 a second, a 1.13 ms period; about 100 a second before): a touch now waits at
+    most about 1.1 ms for the poll, and the report rate is the controller's own. Touch worker stage 5, error 0. Control Center with it:
+    GPU 10.02 ms a frame median (8 opens; root440 10.15), hangs 0, faults 0, no crash, peaks 63.7 / 68.4 C.
+  - *Not verified:* a physical finger (the console's tap and swipe enter `houji_touch_contact` directly, after the poll, so they do
+    not exercise it): the controller's report rate under a drag, the touch-to-photon gain, and the idle cost of 881 wake-ups a second
+    (power not measured). The display side of touch to draw is unchanged: a swap's scanout copy is offered a median 0 ms (p90 12,
+    p99 25) and retired a median 2 ms (p90 21, p99 38) after its submission (root445, 2834 swaps), queued behind the frame's GPU work.
+  - Build host: the local `unixnu-build` container was gone (Docker restarted 2026-12-01 18:19 with no such container or image);
+    recreated from `scripts/unixnu-build.Containerfile` (Ubuntu 24.04, Python 3.12, LLVM 18, mtools, dtc), work disk mounted at the
+    same path. Its prelink of `a94f7a4` gave the usual summary (2 unresolved closure references, 18 stubbed) and root446 booted on it.
+- **120 fps status (2026-12-01):** Control Center's GPU is 10.0-10.2 ms a frame on the fixed window (root440, root446), above
+  8.33 ms; every exact, visually identical lever measured is neutral (hsq, h16, pf, lb, C-lite) and the 11 us primary switch has no
+  allocation fix (gpu48). The one lever with a ceiling near the gap is collapsing primaries (about 2.0 ms a frame of boundaries), a
+  large metal2vulkan restructure, not started. Settings' launch zoom runs 100-113 fps cold and 85-99 warm at top clocks
+  (app-launch-ios27.md). 120 fps is not reached for either.
