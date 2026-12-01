@@ -15,3 +15,56 @@ The staging script reports the exact packed Data-seed delta. Before building, bu
 Settings needs power/state/capabilities, scan set requests 10/86, scan-done event 10, iterative scan-result get 11, and channel/country data. Join needs associate 20, result 21, auth type 2, SSID/BSSID/state, and association/link/SSID/BSSID events. `ENOENT` (2) for SSID/BSSID/channel/RSSI while disconnected is expected. `EOPNOTSUPP` (102) on a critical request above can suppress networks or joining; unrelated diagnostics may remain unsupported.
 
 Risks are a 24B156 cache/parser mismatch, rejected detached signature or trust hash, xpcproxy path policy, control ABI drift, repeated launchd crashes, incomplete scan-result layout/events, and exceeding the bootloader limit.
+
+## Joining from Settings works (2026-12-02, root456-root471)
+
+Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered on the on-screen keyboard by console taps.
+
+- **The receive path was never the gap.** With an unattended in-driver join (`join.txt` in the Data firmware directory,
+  `wifi-aj=2`, root457, a test seed deleted afterwards) the station authenticated, associated, finished the 4-way handshake
+  (state UP 15 s later, RSSI -47) and received frames. root239's deauthentication after 6 s was a wrong password: console `type`
+  keys were arriving late and some not at all (next item).
+- **The keyboard made every app with a text field spin.** Offline, Siri's `AFNetworkAvailability` flips between its path monitor
+  and its live check (no DNS in the network information state); each flip reached UIKit's dictation controller, which rebuilt the
+  keyboard dock on the main thread (`UISystemKeyboardDockController updateDockItemsVisibility`, glyph lookups by path). Preferences
+  sat at 1013-1016 per mille with the join sheet's keyboard up (root459/461/463) and handled touches and keys seconds late or not
+  at all. **`afq=1`** (plugin patch `scripts/adrenometal-zzzzzzzz-af-quiet.patch`, gpu51, seed leanlc52): in every process that opens
+  a Metal device, `-[AFNetworkAvailability _notifyObservers]` and `-[UIDictationConnection dictationConnnectionDidChangeAvailability:]`
+  return at once (24B156 only, original words checked). root465: Preferences no longer in `top` with the keyboard up; ten taps on
+  the on-screen keyboard gave ten dots. Dictation and Siri are off on this phone, nothing else observes these.
+- **The join then completed in the driver** (root465): authenticate, associate, handshake, DHCP 192.168.0.33/24 from the access
+  point, ARP with the gateway, thousands of IPv4 packets (866.7 Mbps link). Settings still said "Joining..." and then "Failed to
+  join": the association-done event (event 9, a 540-byte record after the interface name) was refused by `kev_post_msg` with
+  EMSGSIZE (40), so the wireless daemon never learnt the join had finished. **`kvb=1`** (`patches/xnu/houji-kev-cluster.patch`):
+  kernel events up to a cluster go in a cluster mbuf. root466/467/470: `event 9 bytes 540 -> 0`, Settings shows the network
+  joined (checkmark, "No Internet Connection" under it at first), the status bar Wi-Fi icon, traffic flows.
+- **Online, mobileassetd looped** on AppleImage4 nonce proposals for secure assets (~4000 a second, each EAGAIN "crypto accelerator
+  not yet available" logged four times, 77 % of a core, the console flooded so screenshots failed; root465). `board.toml`
+  `[payload] text_fixups`: libimage4 `darwin_syscall_nonce_generate_proposal` returns ENOTSUP at once (kernel log:
+  "text-fixup: dyld_shared_cache_arm64e.75+0x1cdf44c (8 bytes) applied"); root466 on: 0 AppleImage4 lines.
+- **Not working yet:**
+  - The network is not joined again after a restart (root467-469, root471): the wireless daemon starts no scan of its own and lists
+    the network under "Other Networks", although `SystemConfiguration/com.apple.wifi.plist` holds it in "List of known networks".
+    `aks-sls=3` (root469) and `dpn=1` (`patches/xnu/houji-dp-ignore.patch`, data-protection classes ignored on this volume, which
+    APFS refused for class A/B opens: "rejecting class open (class 2)" right after a join; root470/471: 0 such lines) did not change
+    it. Join again from Settings after each boot.
+  - Safari (root466/467): it reaches the network (address bar shows https://www.google.com/?client=safari, the Networking process
+    loads it), but the page area stays black. WebContent, GPU and Networking processes are idle on their run loops; the render
+    server notes (`m2v-count=1`, console `notes`) show no texture made from a web content surface. Not diagnosed.
+  - Online, assetsubscriptiond, modelcatalogd, mobileassetd, mediaplaybackd and videocodecd take tens of percent of a core for
+    minutes (asset downloads; not followed up).
+- Boot line used: `t-wifi-hold.sh` (Wi-Fi, reference GPU line, no `tt/hs/gp/tp`) with `afq=1 kvb=1` (985-991 bytes with `dpn=1`/`aod=1`).
+
+## Display and buttons (same boots)
+
+- **Always-On Display:** MobileGestalt answers DeviceSupportsAlwaysOnTime / DeviceSupportsAlwaysOnDisplay / ...Flipbook from
+  `IODeviceTree:/arm-io/disp0` properties `always-on-time`, `always-on-device`, `always-on-device-flipbook` (libMobileGestalt,
+  24B156). `aod=1` (LegacyDisplayProbe.cpp) makes that node with the first two before launchd (root462: "HOUJI AOD: /arm-io/disp0
+  made"); after a data reset with it (root462, MobileGestalt's cache rebuilt) Display & Brightness still shows only Brightness and
+  Auto-Lock (no True Tone, Night Shift, Always On): the page lacks the brightness system's rows as a whole. Not working.
+- **1-120 Hz / Limit Frame Rate:** Accessibility > Motion has no Limit Frame Rate row; none of the MobileGestalt keys tried
+  (DeviceSupportsProMotion, ...120Hz..., ...VariableRefreshRate...) exists in 24B156. The display publishes a fixed 120 Hz
+  (`vsync=120`); the panel is driven by the firmware's mode. Not working.
+- **Power key:** presses reach NativeHidInput (console `key power`, report 2 Consumer Power, results 0) but SpringBoard does not
+  lock and backboardd asks the framebuffer for no power change. `hidb=1` (a separate Built-In Consumer Control device for the keys,
+  `scripts/sheng-hid-buttons.patch`, root463) does not change it. Home (Menu) works; volume not verified on screen.
