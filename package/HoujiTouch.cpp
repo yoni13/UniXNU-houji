@@ -206,16 +206,26 @@ static int htRun(void) {
   // houji_touch_poll_ms: the interval between interrupt-line checks (default 10, 1..10). houji_touch_lift_ms (0 off): a contact still down
   // with no report for that long gets a lift, counted as synthetic: a finger-up lost with a discarded or late report left a page held
   // mid-swipe (root101: discarded=2, the home screen stopped between two pages).
-  unsigned pollMs=10,liftMs=0;
+  // tp=N (opt-in, the short form for the boot line's bytes): poll every N ms (1..10) and check the line again at once after a frame
+  // read, so frames the controller queued meanwhile are not held a whole interval each. At the default 10 ms a contact waited up to
+  // 10 ms to be read and reports reached the HID driver at most 100 times a second, under the panel's 120 Hz: a finger-tracking
+  // animation could change at most 100 times a second.
+  unsigned pollMs=10,liftMs=0,fastMs=0;
   PE_parse_boot_argn("houji_touch_poll_ms",&pollMs,sizeof(pollMs));
   PE_parse_boot_argn("houji_touch_lift_ms",&liftMs,sizeof(liftMs));
+  if(PE_parse_boot_argn("tp",&fastMs,sizeof(fastMs)) && fastMs>=1 && fastMs<=10)pollMs=fastMs;
+  else fastMs=0;
   if(pollMs<1)pollMs=1;
   if(pollMs>10)pollMs=10;
+  IOLog("HOUJI TOUCH: poll %u ms%s\n",pollMs,fastMs?", re-checked after each frame (tp)":"");
   uint64_t lastReport=mach_absolute_time(),liftAbs=0;
   if(liftMs)nanoseconds_to_absolutetime((uint64_t)liftMs*NSEC_PER_MSEC,&liftAbs);
+  bool readFrame=false;
+  unsigned burst=0;
   for(;;) {
     __atomic_store_n(&ht.workerPhase,1,__ATOMIC_RELEASE);
-    htWait(pollMs);
+    if(!(fastMs && readFrame)){htWait(pollMs);burst=0;}
+    readFrame=false;
     if(liftAbs && ht.contacts.active && mach_absolute_time()-lastReport>liftAbs) {
       for(unsigned i=0;i<GT_CONTACTS;i++)if(ht.contacts.active&(1u<<i)) {
         houji_touch_contact(i,0,ht.contacts.x[i],ht.contacts.y[i]);
@@ -248,6 +258,8 @@ static int htRun(void) {
           __atomic_add_fetch(&ht.events,1,__ATOMIC_RELAXED);
         }
         __atomic_add_fetch(&ht.frames,1,__ATOMIC_RELAXED);
+        // at most 8 frames back to back without a wait (a line held low must not spin the thread)
+        readFrame=++burst<8;
       }
     }
     if(err) {if(++errors>=3)return 300+err;} else errors=0;
