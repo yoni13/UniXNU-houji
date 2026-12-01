@@ -85,7 +85,7 @@ enum {
 // for the scan-done event.
 enum { kScanTypeCached = 3 };
 // events
-enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10 };
+enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10, kEvRsnHandshakeDone = 20 };
 // results of an association, as the framework numbers them
 enum { kAssocPending = 0, kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
 
@@ -262,6 +262,12 @@ void on_connect_done(int result) {
     nw_wifi_status st; nw_wifi_status_get(&st);
     link_event ev; memset(&ev, 0, sizeof ev); ev.rssi = st.signal_dbm; ev.noise = static_cast<uint16_t>(-95); ev.snr = st.signal_dbm > -95 ? st.signal_dbm + 95 : 0;
     post_event(kEvLinkChanged, &ev, sizeof ev);
+    // wre=1 (opt-in): a keyed join's 4-way handshake ran in the module (the daemon handed over the PMK), so the daemon waits for
+    // APPLE80211_M_RSN_HANDSHAKE_DONE (code 20: index 19 of IO80211's event name table, 24B156). Without it the join was recorded
+    // with JOIN_EXTENDED_STATUS -3902 and the network never became a known one (no auto-join after a restart; root467-471).
+    static int wre = -1;
+    if (wre < 0) { uint32_t v = 0; wre = PE_parse_boot_argn("wre", &v, sizeof v) && v == 1; }
+    if (wre && gKeyed) post_event(kEvRsnHandshakeDone, nullptr, 0);
   }
 }
 void on_link_lost(int reason) {
