@@ -44,6 +44,9 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   authenticates and associates (AssocResp status 0), and 6 s later the station leaves (deauthentication reason 3); a retry repeats
   it. The driver's worker counts 0 received data frames for the whole boot, so the 4-way handshake's EAPOL frames never reach the
   supplicant (it logs no WPA state): the receive data path is the gap, not the password.
+  **Corrected 2026-12-02:** it was the password (console keys arrived late or not at all while the keyboard dock rebuilt in a loop).
+  With `afq=1 kvb=1` a join from Settings completes: handshake, DHCP, traffic, Settings shows it joined (root466-470,
+  wifi-join-ios27.md). Not yet: joining again after a restart, Safari page content (black).
 - Console `type TEXT` (`sheng-hid-keyboard.patch` on ShengHidInput, the key queue in `HidInputProbe.cpp`): NativeHidInput sends the
   text as boot keyboard reports (report 1), one key every 25 ms tick. iOS then treats the device as a hardware keyboard (no on-screen
   keyboard). In root239 a 10-character burst arrived as 7 characters; one character per command (each waits for the next tick)
