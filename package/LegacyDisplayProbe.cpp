@@ -637,7 +637,30 @@ static void displayReport(void *, wait_result_t) {
         if (strcmp(now, last)) {strlcpy(last, now, sizeof last); IOLog("HOUJI DISPLAY: %s\n", now);}
     }
 }
+// houji aod=1 (opt-in): the always-on display capability as MobileGestalt reads it, IODeviceTree:/arm-io/disp0 "always-on-time"
+// (DeviceSupportsAlwaysOnTime) and "always-on-device" (DeviceSupportsAlwaysOnDisplay), the D93AP display node's flags. No flipbook
+// ("always-on-device-flipbook" stays absent): the GOP framebuffer keeps scanning the last frame, so the dimmed lock screen backboardd
+// draws stays on the OLED panel. Runs before launchd; MobileGestalt caches the answer, so a data-reset boot needs it too.
+static void houjiAlwaysOnNode() {
+    unsigned aod=0;
+    if(!PE_parse_boot_argn("aod",&aod,sizeof aod) || aod!=1)return;
+    IORegistryEntry *armio=IORegistryEntry::fromPath("/arm-io",gIODTPlane);
+    if(!armio){IOLog("HOUJI AOD: no /arm-io\n");return;}
+    IORegistryEntry *node=IORegistryEntry::fromPath("/arm-io/disp0",gIODTPlane);
+    bool made=false;
+    if(!node) {
+        node=new IORegistryEntry;
+        if(node && node->init()) {node->setName("disp0",gIODTPlane);made=node->attachToParent(armio,gIODTPlane);}
+        if(!made){OSSafeReleaseNULL(node);armio->release();IOLog("HOUJI AOD: disp0 not attached\n");return;}
+    }
+    const uint32_t one=1;
+    for(const char *key:{"always-on-time","always-on-device"})
+        if(OSData *v=OSData::withBytes(&one,sizeof one)){node->setProperty(key,v);v->release();}
+    IOLog("HOUJI AOD: /arm-io/disp0 %s, always-on-time and always-on-device set\n",made?"made":"found");
+    node->release();armio->release();
+}
 void native_legacy_display_late_probe(void) {
+    houjiAlwaysOnNode();
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     // First: AppleImage4's start already waits for an IOAESAccelerator, holding its expert lock (SoftwareAesProbe.cpp).
