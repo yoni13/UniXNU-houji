@@ -654,7 +654,8 @@ static void houjiAlwaysOnNode() {
         if(!made){OSSafeReleaseNULL(node);armio->release();IOLog("HOUJI AOD: disp0 not attached\n");return;}
     }
     const uint32_t one=1;
-    for(const char *key:{"always-on-time","always-on-device"})
+    static const char *const keys[]={"always-on-time","always-on-device"};
+    for(const char *key:keys)
         if(OSData *v=OSData::withBytes(&one,sizeof one)){node->setProperty(key,v);v->release();}
     IOLog("HOUJI AOD: /arm-io/disp0 %s, always-on-time and always-on-device set\n",made?"made":"found");
     node->release();armio->release();

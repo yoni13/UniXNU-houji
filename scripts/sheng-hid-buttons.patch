@@ -1,0 +1,70 @@
+--- a/NativeHidInput.cpp
++++ b/NativeHidInput.cpp
+@@ -46,6 +46,15 @@
+     0x75,0x01,0x95,0x04,0x81,0x02,
+     0x75,0x04,0x95,0x01,0x81,0x03,0xc0
+ };
++// houji hidb=1: the hardware buttons as a device of their own, a Consumer Control application collection with report 2 only (bit 0
++// Menu, 1 Power, 2 Volume Increment, 3 Volume Decrement) and the Built-In flag, the shape of the phone's own button service: SpringBoard
++// took Home from the keyboard device but did not lock on its Power usage (root461: report 2 sent, no display power change).
++static const unsigned char buttonsDescriptor[]={
++    0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,0x02,
++    0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,
++    0x75,0x01,0x95,0x04,0x81,0x02,
++    0x75,0x04,0x95,0x01,0x81,0x03,0xc0
++};
+ // Report 3: ten-finger Touch Screen collection (Tip Switch, Touch Valid, Contact Identifier, X, Y per finger, then Contact Count).
+ // Touch Valid (0x47) is the finger confidence: IOHIDEventDriver turns a finger transducer whose value is 0 into a hand (palm), which
+ // multi-finger and system edge gestures ignore, so every finger, down or lifting, sends 1.
+@@ -251,6 +260,7 @@
+     // The digitizer is a separate service from the keyboard: backboardd matches digitizers by primary usage page/usage
+     // (Digitizer/Touch Screen) and the Built-In flag, which a combined keyboard-first descriptor would not provide.
+     bool touchOnly=false;
++    bool buttonsOnly=false;   // houji hidb=1 (buttonsDescriptor)
+     bool eventDriverFound=false;
+     IOReturn submitReport(IOMemoryDescriptor *report) {
+ #if defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API
+@@ -371,7 +381,7 @@
+     static void tick(OSObject *owner,IOTimerEventSource *source) {
+         NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return;
+         native_hid_live_checkpoint(self);
+-        if(self->touchOnly){source->setTimeoutMS(1000);return;}
++        if(self->touchOnly || self->buttonsOnly){source->setTimeoutMS(1000);return;}
+         if(!self->down && !hasEventDriver(self,4)) {
+             native_hid_input_observed(3,0);
+             source->setTimeoutMS(1000);
+@@ -407,14 +417,18 @@
+     }
+ public:
+     void setTouchOnly() {touchOnly=true;}
++    void setButtonsOnly() {buttonsOnly=true;}
+     IOWorkLoop *getWorkLoop() const override {return inputLoop;}
+-    OSString *newTransportString() const override {return OSString::withCString(touchOnly?"SPI":"Virtual");}
+-    OSString *newProductString() const override {return OSString::withCString(touchOnly?"Offline touch digitizer":"Offline HID input probe");}
++    OSString *newTransportString() const override {return OSString::withCString(touchOnly||buttonsOnly?"SPI":"Virtual");}
++    OSString *newProductString() const override {
++        return OSString::withCString(touchOnly?"Offline touch digitizer":buttonsOnly?"Offline buttons":"Offline HID input probe");
++    }
+     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
+         if(!out)return kIOReturnBadArgument;
+         unsigned char combined[sizeof(descriptor)+sizeof(touchDescriptor)];
+         size_t size;
+         if(touchOnly){size=sizeof(touchDescriptor);memcpy(combined,touchDescriptor,size);}
++        else if(buttonsOnly){size=sizeof(buttonsDescriptor);memcpy(combined,buttonsDescriptor,size);}
+         else{
+             size=sizeof(descriptor);memcpy(combined,descriptor,size);
+             // Default: one device, keyboard collection first, digitizer second (the arrangement whose event driver
+@@ -436,6 +450,7 @@
+         // and backboardd takes each as the whole touch set, so no two fingers are ever down together for UIKit (no pinch, no
+         // multi-finger or system gestures).
+         if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);}
++        if(buttonsOnly)setProperty("Built-In",true);
+         if(!IOHIDDevice::start(provider))return false;
+         timer=IOTimerEventSource::timerEventSource(this,tick);
+         if(!timer || inputLoop->addEventSource(timer)!=kIOReturnSuccess) {
+@@ -460,3 +475,5 @@
+ OSDefineMetaClassAndStructors(NativeHidInput,IOHIDDevice)
+ extern "C" IOService *native_hid_input_allocate(void) {return new NativeHidInput;}
+ extern "C" IOService *native_hid_touch_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setTouchOnly();return device;}
++// houji hidb=1: the buttons device; started after the keyboard device, it takes the buttons sink over (native_buttons_set_sink).
++extern "C" IOService *native_hid_buttons_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setButtonsOnly();return device;}
