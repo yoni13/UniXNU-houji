@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copied unchanged from UniXNU/UniXNU-sheng 68800685763d755c368775b848dd703fb3f8a3ce package/BootWatchdogPolicy.c.
+// Copied from UniXNU/UniXNU-sheng 68800685763d755c368775b848dd703fb3f8a3ce package/BootWatchdogPolicy.c; houji adds lj=1 and vrc=0.
 // The Data-mount kernel patch calls it before launchd; without its boot arguments it changes nothing.
 // Explicit temporary bring-up policy for an unavailable watchdog backend.
 // Runs after writable scratch Data mounts, before the unchanged launchd exec.
@@ -63,6 +63,12 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 disable-job
     " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 board-clock=7 gpu-pool=0"
 #endif
     ;
+// houji lj=1 (opt-in): jobs that only restart in a loop on this phone, added to the policy, and watchdogd with them (disable-watchdogd):
+// fairplayd.H2 (KeepAlive, exits at once: 30 starts in 520 s, root449), fskitd (KeepAlive on a path state: 31 in 491 s, root451),
+// aonsensed (KeepAlive on failure, always-on sensing with no sensor: 16-17 a boot) and watchdogd (matched on IOWatchdog, no hardware
+// watchdog here: 50 starts in root445). The seed's own disabled.plist never applies: this policy rewrites the file on every boot,
+// since the built-in disable-jobs above is always set.
+static const char houji_loop_jobs[]="com.apple.fairplayd.H2,com.apple.filesystems.fskitd,com.apple.aonsensed";
 static char policy[2048],jobs[200];
 volatile int sheng_watchdog_policy_status=-1;
 
@@ -106,6 +112,7 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  // running samples of a Control Center open in xzone malloc's slow path; a block whose pages went back to the VM faults on reuse.
  {int vrc=1;if(PE_parse_boot_argn("vrc",&vrc,sizeof(vrc)) && vrc==0){extern bool vm_reclaim_enabled;vm_reclaim_enabled=false;printf("HOUJI VM: deferred reclaim off (vrc=0)\n");}}
  if(enabled!=1)enabled=0;
+ int lj=0;if(PE_parse_boot_argn("lj",&lj,sizeof(lj)) && lj==1)enabled=1;else lj=0;
  for(const char *c=jobs;*c;++c)if(!((*c>='a'&&*c<='z')||(*c>='A'&&*c<='Z')||(*c>='0'&&*c<='9')||*c=='.'||*c=='-'||*c==','))return EINVAL;
  int setup=0,reset=0;
  PE_parse_boot_argn("setup",&setup,sizeof(setup));
@@ -126,6 +133,10 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   if((error=append_job(&icon_agent)))return error;
  }
  for(const char *c=jobs;*c;) {if((error=append_job(&c)))return error;}
+ if(lj) {
+  for(const char *c=houji_loop_jobs;*c;) {if((error=append_job(&c)))return error;}
+  printf("HOUJI LJ: disabled com.apple.watchdogd,%s\n",houji_loop_jobs);
+ }
  strlcat(policy,policy_tail,sizeof(policy));
  const char *directory="/private/var/db/com.apple.xpc.launchd";
  const char *path="/private/var/db/com.apple.xpc.launchd/disabled.plist";
