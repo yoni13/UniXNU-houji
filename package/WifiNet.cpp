@@ -593,9 +593,11 @@ int apple80211(bool set, apple80211req &rq) {
       // The held results are asked for: the list is read from its start and no scan runs (none held yet: a scan, as for the other types).
       // wsd=1 (opt-in): iOS 27's auto-join issues this type and waits for the scan-done event (root491: the scan never completed, so
       // the known network was never chosen after a restart); answered from the held results, scan-done follows after a second.
+      // wsd=2: a real scan instead, as for the other types (when not joined; joined, the held results are given as below).
       static int wsd = -1;
-      if (wsd < 0) { uint32_t v = 0; wsd = PE_parse_boot_argn("wsd", &v, sizeof v) && v == 1; }
-      if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0 && wsd) {
+      if (wsd < 0) { uint32_t v = 0; wsd = PE_parse_boot_argn("wsd", &v, sizeof v) && (v == 1 || v == 2) ? (int)v : 0; }
+      if (scanType == kScanTypeCached && wsd == 2 && st.state < NW_STA_AUTH) scanType = 0;
+      if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0 && wsd == 1) {
         if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
         gScanning = 1; gScanCursor = 0; gResultsShown = 24; uint64_t at; clock_interval_to_deadline(1000, kMillisecondScale, &at);
         thread_call_enter_delayed(gCachedScan, at); return 0; }
