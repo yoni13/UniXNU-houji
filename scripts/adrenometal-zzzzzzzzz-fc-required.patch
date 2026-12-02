@@ -1,0 +1,13 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1587,6 +1587,9 @@
+ @property(nonatomic,getter=isRequired) BOOL required;
+ @end
+ @implementation NBFunctionConstant
++// MTLFunctionConstant's getter is -required (iOS 27 SDK: @property (readonly) BOOL required); CMCapture's shader prewarm sends it
++// (cameracaptured aborted on "-[NBFunctionConstant required]: unrecognized selector", houji root507). -isRequired stays.
++- (BOOL)required {return self.isRequired;}
+ @end
+ @implementation NBFunction
+ - (NSDictionary<NSString *,MTLFunctionConstant *> *)functionConstantsDictionary {

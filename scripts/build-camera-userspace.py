@@ -104,6 +104,13 @@ def main():
     spec.loader.exec_module(runtime)
     cache = out / "xpc/launchd.plist"
     cache_report = runtime.merge_launchd_cache(args.launchd_cache, out / "daemons", cache)
+    # The capture server's stderr (an uncaught exception's "reason") into a file: the seed keeps no crash reports.
+    merged = plistlib.loads(cache.read_bytes())
+    jobs = [job for job in merged["LaunchDaemons"].values() if job.get("Label") == "com.apple.cameracaptured"]
+    if len(jobs) != 1:
+        raise SystemExit("expected one com.apple.cameracaptured job")
+    jobs[0]["StandardErrorPath"] = jobs[0]["StandardOutPath"] = "/private/var/tmp/cameracaptured.err"
+    cache.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_BINARY))
     cache_report.update(runtime.sign_launchd_cache(cache))
     files = [p for p in out.rglob("*") if p.is_file() and p.name != "report.json" and "work" not in p.parts]
     report = {"daemon_cdhash": daemon_hash, "test_cdhash": test_hash, "launchd_cache_cdhash": cache_report["cdhash"],
