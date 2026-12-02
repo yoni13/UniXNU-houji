@@ -54,10 +54,6 @@ Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered
     iOS 18 fix of fork 4396ebf, in AppleKeyStoreState) answer without errors, and `keychain-2.db` keeps 34 generic passwords
     (root480), none for Wi-Fi. The iOS 18 port never had a rejoin either (fork `docs/peripherals.md`: "the network password is not
     kept across reboots (keychain)").
-    root481 (after root480's join): the known network is gone from `com.apple.wifi.plist` and `/Library/Preferences/
-    com.apple.wifi.known-networks.plist` (CoreWiFi's known-network store) was never created. The keychain fix of the iOS 18 port
-    (AKS selectors 10/11) is present here (`AppleKeyStoreState`, calls answered without errors); the iOS 18 port did not keep the
-    password across restarts either (fork `docs/peripherals.md`).
   - Safari (root466/467): it reaches the network but the page area stays black. **Fixed with `srgb=1`** (root480, 2026-12-02):
     the iOS 18 fix (fork `fe50a5b`, `houji_srgb`) ported to `LegacyDisplayProbe.cpp`. board.toml reports a P3 display
     (`/product artwork-display-gamut`), so WebKit draws its layers in two-plane RGB10A8 surfaces the Metal translator only shadows;
@@ -73,12 +69,14 @@ Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered
   `IODeviceTree:/arm-io/disp0` properties `always-on-time`, `always-on-device` (libMobileGestalt, 24B156). `aod=1`
   (LegacyDisplayProbe.cpp) makes that node before launchd, named globally and with a `name` property like a firmware node
   (root462: the DT-plane name alone left the row hidden). After a data reset with it (root476) Display & Brightness shows an
-  "Always On Display" row. The panel has no always-on mode driven by this port: the setting exists, the low-power display does not.
-- **1-120 Hz / Limit Frame Rate:** `apt=1` adds `supports-apt` to disp0 (MobileGestalt SupportsPerseus, the adaptive refresh panel);
-  Accessibility > Motion then has the "Limit Frame Rate" switch (root477, root480). Turning it on (root480) left home screen swipes
-  at an 8 ms median swap interval (120 Hz), the same as off: the limit is not applied. `vrr=1` (`scripts/unixnu-gop-vrr.patch`)
-  publishes a 1 s longest frame interval in `getRefreshAttributes`; no change in swap timing measured. The panel runs the boot
-  firmware's fixed mode; no LTPO or refresh-rate control of the panel exists in this port.
+  "Always On Display" row. Whether the display stays on when locked is not tested (the phone does not lock, below); the panel has no
+  low-power always-on mode driven by this port.
+- **1-120 Hz / Limit Frame Rate:** `apt=1` adds `supports-apt` to the same node (MobileGestalt SupportsPerseus, found by hashing
+  `MGCopyAnswer` keys against libMobileGestalt's obfuscated names); after a reset (root476, root479) Accessibility > Motion shows
+  the "Limit Frame Rate" switch. `vrr=1` (`scripts/unixnu-gop-vrr.patch`, GopFramebuffer `getRefreshAttributes`) publishes a
+  1 s longest frame interval, a 1 Hz to vsync range (root477/478: swipes still at an 8 ms median, no measured change). With the
+  switch on (root480, without `vrr=1`; console `swaps`, 1 s after a home screen swipe) the median swap interval stayed 8-9 ms, the
+  same as off: the render server does not cap at 60 Hz here. The panel keeps the boot firmware's fixed mode: no LTPO control.
 - **Power key:** presses reach NativeHidInput (console `key power`, report 2 Consumer Power, results 0) but SpringBoard does not
   lock and backboardd asks the framebuffer for no power change. `hidb=1` (a separate Built-In, Authenticated Consumer Control
   device for the keys, `scripts/sheng-hid-buttons.patch`, root463/472) and a Data seed without `SBDontLockEver`
