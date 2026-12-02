@@ -1,25 +1,28 @@
 diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
 --- a/iokit/Kernel/IOUserClient.cpp
 +++ b/iokit/Kernel/IOUserClient.cpp
-@@ -2560,6 +2560,12 @@
+@@ -2560,6 +2560,14 @@
  	return ret;
  }
  
 +/*
 + * houji bl=1: the board's backlight service keeps its own class; user space's io_object_conforms_to(..., "AppleARMBacklight") answers
-+ * yes for it (UniXNU-houji package/LegacyDisplayProbe.cpp). Weak: kernels without the board package answer as before.
++ * yes for it. The board package (UniXNU-houji package/LegacyDisplayProbe.cpp) sets the hook; without it the answer is as before.
 + */
-+extern "C" bool houji_backlight_conforms(const OSObject *, const char *) __attribute__((weak));
++extern "C" {
++bool (*houji_backlight_conforms_hook)(const OSObject *, const char *) = NULL;
++}
 +
  /* Routine io_object_conforms_to */
  kern_return_t
  is_io_object_conforms_to(
-@@ -2572,6 +2578,9 @@
+@@ -2572,6 +2580,10 @@
  	}
  
  	*conforms = (NULL != object->metaCast( className ));
-+	if (!*conforms && houji_backlight_conforms) {
-+		*conforms = houji_backlight_conforms(object, className);
++	bool (*hook)(const OSObject *, const char *) = houji_backlight_conforms_hook;
++	if (!*conforms && hook) {
++		*conforms = hook(object, className);
 +	}
  
  	return kIOReturnSuccess;

@@ -728,7 +728,8 @@ public:
 };
 OSDefineMetaClassAndStructors(HoujiBacklight,IOService)
 static HoujiBacklight *gHoujiBacklight;
-extern "C" bool houji_backlight_conforms(const OSObject *object,const char *name) {
+extern "C" bool (*houji_backlight_conforms_hook)(const OSObject *,const char *);   // patches/xnu/houji-backlight.patch
+static bool houjiBacklightConforms(const OSObject *object,const char *name) {
     return object && object==gHoujiBacklight && !strcmp(name,"AppleARMBacklight");
 }
 static void houjiBacklightStart(IOService *provider) {
@@ -739,7 +740,7 @@ static void houjiBacklightStart(IOService *provider) {
         if(s){s->detach(provider);s->release();}
         IOLog("HOUJI BACKLIGHT: not registered\n");return;
     }
-    gHoujiBacklight=s;houji_bl_stats[0]=1;houji_bl_stats[2]=32768;
+    gHoujiBacklight=s;houji_bl_stats[0]=1;houji_bl_stats[2]=32768;houji_backlight_conforms_hook=houjiBacklightConforms;
     s->publish(32768);
     s->setProperty("backlight-control",true);
     s->setProperty("NativeSandboxGrantProcess","backboardd");
