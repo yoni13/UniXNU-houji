@@ -30,10 +30,10 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +				mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
 +				extern kern_return_t thread_getstatus(thread_t, int, thread_state_t, mach_msg_type_number_t *);
 +				if (thread_getstatus(current_thread(), ARM_THREAD_STATE64, (thread_state_t)&ts, &count) == KERN_SUCCESS) {
-+					uint64_t pc = ts.__pc, lr = ts.__lr;
-+					uint64_t fp = ts.__fp, sp = ts.__sp;
++					uint64_t pc = ts.pc, lr = ts.lr;
++					uint64_t fp = ts.fp, sp = ts.sp;
 +					printf("HOUJI CRASH: %s pc 0x%llx lr 0x%llx sp 0x%llx fp 0x%llx x0 0x%llx x1 0x%llx x2 0x%llx\n", p->p_comm,
-+					    pc & 0xfffffffffULL, lr & 0xfffffffffULL, sp, fp, ts.__x[0], ts.__x[1], ts.__x[2]);
++					    pc & 0xfffffffffULL, lr & 0xfffffffffULL, sp, fp, ts.x[0], ts.x[1], ts.x[2]);
 +					for (int depth = 0; depth < 24 && fp && !(fp & 0xf); ++depth) {
 +						uint64_t frame[2] = {0, 0};
 +						if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
