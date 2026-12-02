@@ -18,3 +18,4 @@ houji-bind-cpu.patch
 houji-kev-cluster.patch
 houji-dp-ignore.patch
 houji-vfs-log.patch
+houji-backlight.patch

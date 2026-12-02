@@ -10,6 +10,8 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSSerialize.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSDictionary.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <sys/proc.h>
@@ -684,6 +686,67 @@ static void houjiSrgbProduct() {
     IOLog("HOUJI SRGB: /product artwork-display-gamut set to sRGB\n");
     product->release();
 }
+// houji bl=1 (opt-in; the iOS 16/18 port's HoujiBacklight, fork kernel/overlay/iokit/Kernel/houji-buttons/HoujiScreen.cpp): the brightness
+// service CoreBrightness, BrightnessControl and SpringBoardFoundation look for. It keeps its own class: user space's
+// io_object_conforms_to(..., "AppleARMBacklight") answers yes for it (patches/xnu/houji-backlight.patch), and backboardd's
+// IODisplayParameters writes are let through by the NativeSandboxGrantProcess property (UniXNU zzwb-native-sandbox-grant-set-properties).
+// Without any backlight the power key never locked (root461-483). This port has no panel command path, so levels are only recorded
+// (console "bl"), not sent to the panel.
+extern "C" {volatile uint32_t houji_bl_stats[4];}   // [0] registered, [1] brightness writes, [2] last 0..65536 value, [3] refused writes
+class HoujiBacklight : public IOService {
+    OSDeclareDefaultStructors(HoujiBacklight)
+public:
+    void publish(unsigned fraction) {
+        OSDictionary *b=OSDictionary::withCapacity(3),*p=OSDictionary::withCapacity(1);
+        OSNumber *min=OSNumber::withNumber(0ULL,32),*max=OSNumber::withNumber(65536ULL,32),*v=OSNumber::withNumber(fraction,32);
+        if(b && p && min && max && v) {
+            b->setObject("min",min);b->setObject("max",max);b->setObject("value",v);p->setObject("brightness",b);
+            setProperty("IODisplayParameters",p);
+        }
+        OSSafeReleaseNULL(b);OSSafeReleaseNULL(p);OSSafeReleaseNULL(min);OSSafeReleaseNULL(max);OSSafeReleaseNULL(v);
+    }
+    static OSNumber *number(OSObject *o) {
+        if(auto *n=OSDynamicCast(OSNumber,o))return n;
+        if(auto *d=OSDynamicCast(OSDictionary,o))return OSDynamicCast(OSNumber,d->getObject("value"));
+        return nullptr;
+    }
+    // CoreBrightness: {brightness: 0..65536 (a number or {value}), FadePeriod and other display keys ignored}
+    static bool values(OSObject *object,unsigned *fraction) {
+        auto *d=OSDynamicCast(OSDictionary,object);
+        OSNumber *b=d?number(d->getObject("brightness")):nullptr;
+        if(!d || d->getCount()>16 || !b || b->unsigned64BitValue()>65536)return false;
+        *fraction=b->unsigned32BitValue();
+        return true;
+    }
+    IOReturn setProperties(OSObject *object) override {
+        unsigned fraction=0;
+        if(!values(object,&fraction)){houji_bl_stats[3]=houji_bl_stats[3]+1;return kIOReturnBadArgument;}
+        houji_bl_stats[1]=houji_bl_stats[1]+1;houji_bl_stats[2]=fraction;
+        publish(fraction);
+        return kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(HoujiBacklight,IOService)
+static HoujiBacklight *gHoujiBacklight;
+extern "C" bool houji_backlight_conforms(const OSObject *object,const char *name) {
+    return object && object==gHoujiBacklight && !strcmp(name,"AppleARMBacklight");
+}
+static void houjiBacklightStart(IOService *provider) {
+    unsigned enabled=0;PE_parse_boot_argn("bl",&enabled,sizeof enabled);
+    if(enabled!=1 || gHoujiBacklight || !provider)return;
+    auto *s=new HoujiBacklight;
+    if(!s || !s->init() || !s->attach(provider) || !s->start(provider)) {
+        if(s){s->detach(provider);s->release();}
+        IOLog("HOUJI BACKLIGHT: not registered\n");return;
+    }
+    gHoujiBacklight=s;houji_bl_stats[0]=1;houji_bl_stats[2]=32768;
+    s->publish(32768);
+    s->setProperty("backlight-control",true);
+    s->setProperty("NativeSandboxGrantProcess","backboardd");
+    s->registerService();
+    s->release();
+    IOLog("HOUJI BACKLIGHT: registered on %s\n",provider->getName());
+}
 void native_legacy_display_late_probe(void) {
     houjiDisplayNode();
     houjiSrgbProduct();
@@ -769,6 +832,7 @@ void native_legacy_display_late_probe(void) {
                     if(attached){native_legacy_stage=5;started=display->start(nub);native_legacy_start_result=started;}
                     if(started && phase==4) {
                         activeLegacyDisplay=display;activeGOPNub=nub;native_legacy_stage=10;
+                        houjiBacklightStart(display);
                         {
                             unsigned gpu=0;PE_parse_boot_argn("fb-gpu",&gpu,sizeof gpu);
                             if(gpu==1) {

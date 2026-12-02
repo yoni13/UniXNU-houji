@@ -2280,6 +2280,11 @@ static void command_line(void)
             native_hid_input_results[4],native_hid_input_results[5],native_hid_input_results[6],native_hid_input_results[7],
             native_touch_hid_reports);
     }
+    else if (!strcmp(u.command,"bl")) {
+        /* bl=1's backlight service (LegacyDisplayProbe.cpp): registered, brightness writes, last value (0..65536), refused writes. */
+        extern volatile uint32_t houji_bl_stats[4];
+        printf("HOUJI BL: registered %u writes %u last %u refused %u\n",houji_bl_stats[0],houji_bl_stats[1],houji_bl_stats[2],houji_bl_stats[3]);
+    }
     else if (!strcmp(u.command,"buttons")) { extern void houji_buttons_report(void); houji_buttons_report(); }
     else if (!strcmp(u.command,"pon")) { extern void houji_pon_report(void); houji_pon_report(); }
     else if (!strcmp(u.command,"touch")) { houji_touch_report(); houji_touch_driver_report(); }
