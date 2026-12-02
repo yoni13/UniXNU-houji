@@ -69,7 +69,7 @@ Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered
   `IODeviceTree:/arm-io/disp0` properties `always-on-time`, `always-on-device` (libMobileGestalt, 24B156). `aod=1`
   (LegacyDisplayProbe.cpp) makes that node before launchd, named globally and with a `name` property like a firmware node
   (root462: the DT-plane name alone left the row hidden). After a data reset with it (root476) Display & Brightness shows an
-  "Always On Display" row. Whether the display stays on when locked is not tested (the phone does not lock, below); the panel has no
+  "Always On Display" row. With `bl=1` the phone locks and iOS shows its Always On view for a while (below); the panel has no
   low-power always-on mode driven by this port.
 - **1-120 Hz / Limit Frame Rate:** `apt=1` adds `supports-apt` to the same node (MobileGestalt SupportsPerseus, found by hashing
   `MGCopyAnswer` keys against libMobileGestalt's obfuscated names); after a reset (root476, root479) Accessibility > Motion shows
@@ -77,8 +77,22 @@ Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered
   1 s longest frame interval, a 1 Hz to vsync range (root477/478: swipes still at an 8 ms median, no measured change). With the
   switch on (root480, without `vrr=1`; console `swaps`, 1 s after a home screen swipe) the median swap interval stayed 8-9 ms, the
   same as off: the render server does not cap at 60 Hz here. The panel keeps the boot firmware's fixed mode: no LTPO control.
-- **Power key:** presses reach NativeHidInput (console `key power`, report 2 Consumer Power, results 0) but SpringBoard does not
-  lock and backboardd asks the framebuffer for no power change. `hidb=1` (a separate Built-In, Authenticated Consumer Control
+- **Power key: works with `bl=1`** (root484, 2026-12-02). `bl=1` (LegacyDisplayProbe.cpp, `patches/xnu/houji-backlight.patch`) ports
+  the iOS 16/18 port's HoujiBacklight: a service on the framebuffer with `IODisplayParameters` and `backlight-control` that user
+  space's `io_object_conforms_to(..., "AppleARMBacklight")` accepts (CoreBrightness, BrightnessControl and SpringBoardFoundation
+  name that class in 24B156). Without any backlight a press reached iOS but never locked (root461-483; neither `hidb=1` nor a seed
+  without `SBDontLockEver` changed it). With it: a press (`key power`, 500 ms, or `key power 150`) locks, the next press wakes to
+  the lock screen, a swipe unlocks; each lock asks the framebuffer for power state 1 (`request_power_change ... powerstate 1`).
+  The panel itself stays lit: this port has no panel command path, so the backlight service only records levels (console `bl`);
+  the Display & Brightness slider moves but sends it no write (CoreBrightness sets brightness another way here).
+- **Volume:** the volume indicator (the slim bar at the left edge, rows 222-253 of the 150 x 334 screenshot) shows for `key up` and
+  `key down` (root484, `bl=1`; two of four screenshots caught it, it is brief). root480's single screenshot without `bl=1` missed it,
+  so whether volume needed `bl=1` is not known.
+- **Always On Display after a lock:** right after the lock iOS draws its dimmed Always On view (wallpaper dimmed, clock, no
+  buttons; root484); within about 30 s it returns to the fully lit lock screen ("Swipe up to open"), frames every 20 ms. The
+  panel has no low-power or low-refresh mode driven by this port. Before `bl=1` (earlier notes below) the phone never locked.
+- Earlier power key notes: presses reach NativeHidInput (console `key power`, report 2 Consumer Power, results 0) but SpringBoard does not
+  lock and backboardd asks the framebuffer for no power change (without `bl=1`). `hidb=1` (a separate Built-In, Authenticated Consumer Control
   device for the keys, `scripts/sheng-hid-buttons.patch`, root463/472) and a Data seed without `SBDontLockEver`
   (leanlc53, root480) do not change it. In iOS 18 the key locked through the same Consumer Power usage (fork SweetHID.cpp) with
   SpringBoard's no-lock preferences removed. Home (Menu) works; volume up shows no HUD (root480). Console `key power N` holds N ms.
