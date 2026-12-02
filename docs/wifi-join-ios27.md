@@ -16,6 +16,14 @@ Settings needs power/state/capabilities, scan set requests 10/86, scan-done even
 
 Risks are a 24B156 cache/parser mismatch, rejected detached signature or trust hash, xpcproxy path policy, control ABI drift, repeated launchd crashes, incomplete scan-result layout/events, and exceeding the bootloader limit.
 
+## On by default (2026-12-02)
+
+The boot line was at its 1000-byte limit, so the features below no longer need an argument: each is on unless set to 0.
+`kvb` (kernel events up to a cluster), `srgb` (sRGB display, Safari pages draw), `bl` (backlight service: the power key locks),
+`aod` and `apt` (Always On and Limit Frame Rate rows), `wsd` (scan-done for held-results scans, auto-join), `vrr` (1 s longest
+frame interval). `afq=1` (the AdrenoMetal plugin patch) is still an argument. The experiments that changed nothing stay opt-in:
+`hidb`, `dpn`, `wre`, `vfl`. The notes below keep the arguments as they were written for each test.
+
 ## Joining from Settings works (2026-12-02, root456-root471)
 
 Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered on the on-screen keyboard by console taps.
@@ -43,17 +51,27 @@ Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered
   `[payload] text_fixups`: libimage4 `darwin_syscall_nonce_generate_proposal` returns ENOTSUP at once (kernel log:
   "text-fixup: dyld_shared_cache_arm64e.75+0x1cdf44c (8 bytes) applied"); root466 on: 0 AppleImage4 lines.
 - **Not working yet:**
-  - The network is not joined again after a restart (root467-469, root471): the wireless daemon starts no scan of its own and lists
-    the network under "Other Networks", although `SystemConfiguration/com.apple.wifi.plist` holds it in "List of known networks".
-    `aks-sls=3` (root469) and `dpn=1` (`patches/xnu/houji-dp-ignore.patch`, data-protection classes ignored on this volume, which
-    APFS refused for class A/B opens: "rejecting class open (class 2)" right after a join; root470/471: 0 such lines) did not change
-    it. Join again from Settings after each boot.
-    Data persists (`native-data=userdata`), but after a restart without a reset (root475, root481) `com.apple.wifi.plist` has an
-    empty "List of known networks", and `/Library/Preferences/com.apple.wifi.known-networks.plist` (CoreWiFi's store, preferences
-    domain `com.apple.wifi.known-networks`) is never made. The keychain works: AppleKeyStore wrap and unwrap (selectors 10, 11, the
-    iOS 18 fix of fork 4396ebf, in AppleKeyStoreState) answer without errors, and `keychain-2.db` keeps 34 generic passwords
-    (root480), none for Wi-Fi. The iOS 18 port never had a rejoin either (fork `docs/peripherals.md`: "the network password is not
-    kept across reboots (keychain)").
+  - **Rejoin after a restart** (2026-12-02, root486-495; wifid's own log: `com.apple.wifi.plist` `LoggingFileEnabled` in the seed
+    writes `/private/var/logs/wifimanager.log`, read with `fetch-file.py`). Three separate causes:
+    1. **Data was not persistent.** Every boot since root377 logged "the persistent store holds no Data of this seed (header 3);
+       kept, Data runs from the seed" (overlay state 7): each new seed needs one `data-reset=1` boot ("Install and boot", state 3)
+       before `native-data=userdata` keeps changes (state 2). Without it the joined network, the keychain item and every setting
+       were gone after each restart. With it (root490 join, root491 restart) wifid reads "Fetched 1 known networks from the plist".
+       The join itself was fine all along: "Manually Joined", "Added yun10122 to list of known networks", the password stored
+       (keychain change notification). `JOIN_EXTENDED_STATUS -3902` is recorded on every join and is not the failure.
+    2. **Auto-join's scan never finished.** Auto-join asks for the held results (scan type 3) and waits for the scan-done event; the
+       driver answered type 3 at once without the event (root491: the third scan, at 71 s, never completed, auto-join waited for
+       good). `wsd=1` (WifiNet.cpp) answers from the held results and posts scan-done a second later: scans then keep cycling and
+       auto-join receives candidates (root492: "network records count: 12 ... 39"). `wsd=2` runs a real scan instead (root494, no
+       difference).
+    3. **wifid thought setup was not completed** ("setup not completed, filtering out non-managed known networks to retain only the
+       new one"; "auto-join failed with no network found" though the scans held yun10122 on 2.4 and 5 GHz). SetupAssistant's
+       `BYSetupAssistantHasCompletedInitialRun` reads `SetupFinishedAllSteps` from `com.apple.purplebuddy` with the per-user
+       preferences call; wifid runs as root, and the seed set the domain for mobile only (SpringBoard, as mobile, treats setup as
+       done). Seed leanlc57 also writes it for root.
+    Also tried, no effect: the `LinkUpEventAfter4way` WiFiManager feature flag off through a Data override (leanlc55,
+    `/private/var/preferences/FeatureFlags/Domain/WiFiManager.plist`), `wre=1`, `dpn=1`, `aks-sls=3`. The iOS 18 port's keychain
+    fix (AKS selectors 10/11) is present here and works.
   - Safari (root466/467): it reaches the network but the page area stays black. **Fixed with `srgb=1`** (root480, 2026-12-02):
     the iOS 18 fix (fork `fe50a5b`, `houji_srgb`) ported to `LegacyDisplayProbe.cpp`. board.toml reports a P3 display
     (`/product artwork-display-gamut`), so WebKit draws its layers in two-plane RGB10A8 surfaces the Metal translator only shadows;

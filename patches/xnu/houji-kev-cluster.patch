@@ -7,14 +7,14 @@ diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
  
 -	if (total_size > MLEN) {
 +	/*
-+	 * houji kvb=1 (opt-in): a message up to a cluster goes in a cluster mbuf. iOS 27's 802.11 association-done event carries
++	 * houji kvb (on; kvb=0 off): a message up to a cluster goes in a cluster mbuf. iOS 27's 802.11 association-done event carries
 +	 * a 540-byte record after the interface name, which no single small mbuf holds (the Wi-Fi driver got EMSGSIZE and the
 +	 * wireless daemon never learnt that a join had finished: Settings showed "Joining..." on a joined network, root465).
 +	 */
 +	static int kev_big = -1;
 +	if (kev_big < 0) {
-+		uint32_t value = 0;
-+		kev_big = PE_parse_boot_argn("kvb", &value, sizeof(value)) && value == 1;
++		uint32_t value = 1;
++		kev_big = (PE_parse_boot_argn("kvb", &value, sizeof(value)), value == 1);
 +	}
 +	if (total_size > MLEN && !(kev_big && total_size <= MCLBYTES)) {
  		os_atomic_inc(&kevtstat.kes_toobig, relaxed);

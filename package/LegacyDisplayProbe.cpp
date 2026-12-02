@@ -639,14 +639,14 @@ static void displayReport(void *, wait_result_t) {
         if (strcmp(now, last)) {strlcpy(last, now, sizeof last); IOLog("HOUJI DISPLAY: %s\n", now);}
     }
 }
-// houji aod=1 / apt=1 (opt-in): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
+// houji aod / apt (on by default; aod=0 / apt=0 off): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
 // aod=1 "always-on-time" (DeviceSupportsAlwaysOnTime, which Display & Brightness tests for its Always On row) and "always-on-device"
 // (DeviceSupportsAlwaysOnDisplay); apt=1 "supports-apt" (SupportsPerseus: the adaptive refresh panel, ProMotion). No flipbook
 // ("always-on-device-flipbook" stays absent). The node carries the name globally and as a "name" property like a firmware node, since
 // MobileGestalt also finds disp0 as a child of /arm-io (root462: the DT-plane name alone left the Always On row hidden). Runs before
 // launchd; MobileGestalt caches its answers, so a data-reset boot needs the arguments too.
 static void houjiDisplayNode() {
-    unsigned aod=0,apt=0;
+    unsigned aod=1,apt=1;
     PE_parse_boot_argn("aod",&aod,sizeof aod);PE_parse_boot_argn("apt",&apt,sizeof apt);
     if(aod!=1 && apt!=1)return;
     IORegistryEntry *armio=IORegistryEntry::fromPath("/arm-io",gIODTPlane);
@@ -672,12 +672,12 @@ static void houjiDisplayNode() {
     IOLog("HOUJI AOD: /arm-io/disp0 %s,%s%s\n",made?"made":"found",aod==1?" always-on-time always-on-device":"",apt==1?" supports-apt":"");
     node->release();armio->release();
 }
-// houji srgb=1 (opt-in; iOS 18 houji_srgb, fork fe50a5b): report an sRGB display (/product artwork-display-gamut, P3 in board.toml)
+// houji srgb (on by default, srgb=0 off; iOS 18 houji_srgb, fork fe50a5b): report an sRGB display (/product artwork-display-gamut, P3 in board.toml)
 // before launchd, so MobileGestalt's HasExtendedColorDisplay is false and WebKit draws its layers in 8-bit BGRA surfaces instead of
 // the two-plane RGB10A8 ones the Metal translator only shadows (Safari's page area stayed black). MobileGestalt caches its answers,
 // so a data-reset boot needs the argument too.
 static void houjiSrgbProduct() {
-    unsigned srgb=0;PE_parse_boot_argn("srgb",&srgb,sizeof srgb);
+    unsigned srgb=1;PE_parse_boot_argn("srgb",&srgb,sizeof srgb);
     if(srgb!=1)return;
     IORegistryEntry *product=IORegistryEntry::fromPath("/product",gIODTPlane);
     if(!product){IOLog("HOUJI SRGB: no /product\n");return;}
@@ -686,7 +686,7 @@ static void houjiSrgbProduct() {
     IOLog("HOUJI SRGB: /product artwork-display-gamut set to sRGB\n");
     product->release();
 }
-// houji bl=1 (opt-in; the iOS 16/18 port's HoujiBacklight, fork kernel/overlay/iokit/Kernel/houji-buttons/HoujiScreen.cpp): the brightness
+// houji bl (on by default, bl=0 off; the iOS 16/18 port's HoujiBacklight, fork kernel/overlay/iokit/Kernel/houji-buttons/HoujiScreen.cpp): the brightness
 // service CoreBrightness, BrightnessControl and SpringBoardFoundation look for. It keeps its own class: user space's
 // io_object_conforms_to(..., "AppleARMBacklight") answers yes for it (patches/xnu/houji-backlight.patch), and backboardd's
 // IODisplayParameters writes are let through by the NativeSandboxGrantProcess property (UniXNU zzwb-native-sandbox-grant-set-properties).
@@ -733,7 +733,7 @@ static bool houjiBacklightConforms(const OSObject *object,const char *name) {
     return object && object==gHoujiBacklight && !strcmp(name,"AppleARMBacklight");
 }
 static void houjiBacklightStart(IOService *provider) {
-    unsigned enabled=0;PE_parse_boot_argn("bl",&enabled,sizeof enabled);
+    unsigned enabled=1;PE_parse_boot_argn("bl",&enabled,sizeof enabled);
     if(enabled!=1 || gHoujiBacklight || !provider)return;
     auto *s=new HoujiBacklight;
     if(!s || !s->init() || !s->attach(provider) || !s->start(provider)) {

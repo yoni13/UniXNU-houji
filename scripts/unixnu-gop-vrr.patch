@@ -5,10 +5,10 @@ diff --git a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp b/drivers/GopFramebu
          words[0]=interval;words[1]=machTime;
          // The opt-in ports the iOS 16 fixed-rate contract; it is not VRR.
          if(fixed || locked==1 || port){words[2]=interval;words[3]=machTime;}
-+        // houji vrr=1 (opt-in): the longest frame interval is one second, a 1 Hz to vsync Hz range as an LTPO panel offers it to the
++        // houji vrr (on by default, vrr=0 off): the longest frame interval is one second, a 1 Hz to vsync Hz range as an LTPO panel offers it to the
 +        // render server (iPhone 16 Pro: 1-120 Hz). The GOP scanout keeps showing the last frame between swaps; the panel's own
 +        // refresh stays the firmware's mode, so this changes how often frames are made, not the panel's power.
-+        unsigned vrr=0;PE_parse_boot_argn("vrr",&vrr,sizeof(vrr));
++        unsigned vrr=1;PE_parse_boot_argn("vrr",&vrr,sizeof(vrr));
 +        if(vrr==1 && !fixed && locked!=1){
 +            words[2]=1ull<<32;uint64_t second=0;nanoseconds_to_absolutetime(1000000000ull,&second);words[3]=second;
 +        }
