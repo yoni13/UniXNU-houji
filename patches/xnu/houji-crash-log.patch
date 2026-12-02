@@ -1,0 +1,54 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2109,6 +2109,50 @@
+ 		subcode = ut->uu_subcode;
+ 		etype = ut->uu_exception;
+ 
++		/*
++		 * houji crashlog=NAME (opt-in diagnostics): NAME's fatal exit as kernel lines, for a seed without crash reports:
++		 * signal, exception, code and subcode, the exit reason's text (abort messages), and the exiting thread's pc, lr, sp,
++		 * far-less frame chain (up to 24 saved fp/lr pairs read from the task). Shared cache addresses are slid.
++		 */
++		{
++			static char houji_crash_name[MAXCOMLEN + 1];
++			static int houji_crash_parsed;
++			if (!houji_crash_parsed) {
++				houji_crash_parsed = 1;
++				PE_parse_boot_arg_str("crashlog", houji_crash_name, sizeof(houji_crash_name));
++			}
++			if (houji_crash_name[0] && p == current_proc() && strncmp(p->p_comm, houji_crash_name, MAXCOMLEN) == 0) {
++				printf("HOUJI CRASH: %s[%d] signal %d exception %d code 0x%llx subcode 0x%llx\n", p->p_comm, proc_getpid(p),
++				    WTERMSIG(rv), ut->uu_exception, (unsigned long long)ut->uu_code, (unsigned long long)ut->uu_subcode);
++				if (PROC_HAS_EXITREASON(p)) {
++					char *desc = exit_reason_get_string_desc(p->p_exit_reason);
++					printf("HOUJI CRASH: %s reason namespace %u code 0x%llx: %s\n", p->p_comm,
++					    p->p_exit_reason->osr_namespace, (unsigned long long)p->p_exit_reason->osr_code,
++					    desc != NULL ? desc : "(none)");
++				}
++				arm_thread_state64_t ts = {};
++				mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
++				extern kern_return_t thread_getstatus(thread_t, int, thread_state_t, mach_msg_type_number_t *);
++				if (thread_getstatus(current_thread(), ARM_THREAD_STATE64, (thread_state_t)&ts, &count) == KERN_SUCCESS) {
++					uint64_t pc = ts.__pc, lr = ts.__lr;
++					uint64_t fp = ts.__fp, sp = ts.__sp;
++					printf("HOUJI CRASH: %s pc 0x%llx lr 0x%llx sp 0x%llx fp 0x%llx x0 0x%llx x1 0x%llx x2 0x%llx\n", p->p_comm,
++					    pc & 0xfffffffffULL, lr & 0xfffffffffULL, sp, fp, ts.__x[0], ts.__x[1], ts.__x[2]);
++					for (int depth = 0; depth < 24 && fp && !(fp & 0xf); ++depth) {
++						uint64_t frame[2] = {0, 0};
++						if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
++							break;
++						}
++						printf("HOUJI CRASH: %s frame %d 0x%llx\n", p->p_comm, depth, frame[1] & 0xfffffffffULL);
++						if (frame[0] <= fp) {
++							break;
++						}
++						fp = frame[0];
++					}
++				}
++			}
++		}
++
+ 		/* Defualt to EXC_CRASH if the exception is not an EXC_RESOURCE or EXC_GUARD */
+ 		if (etype != EXC_RESOURCE && etype != EXC_GUARD) {
+ 			etype = EXC_CRASH;
