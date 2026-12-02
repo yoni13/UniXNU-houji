@@ -89,6 +89,7 @@ def main():
     test_ent.write_bytes(plistlib.dumps({
         "com.apple.private.security.no-container": True,
         "com.apple.private.tcc.allow": ["kTCCServiceCamera"],
+        "com.apple.private.memorystatus": True,
         "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
     daemon_hash = build(camera / "houjicamd.m", out / "bin/unixnu-houjicamd", include, info, daemon_ent, LABEL)
     test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, None, test_ent, TEST_LABEL)

@@ -10,8 +10,10 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdarg.h>
+#include <unistd.h>
 #include <stdio.h>
 
+int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t size);
 static FILE *gLog;
 static void logf_(const char *fmt, ...) {
     if (!gLog) gLog = fopen("/private/var/tmp/houjicamtest.log", "a");
@@ -46,9 +48,8 @@ static void logf_(const char *fmt, ...) {
 // Core Image's reflection of a Metal library kernel (CIKernelReflection::reflect reads -arguments and -returnType of the function): what
 // the system device's functions answer, and what Metal's own library of the same data (the base _MTLDevice's newLibraryWithData:error:)
 // answers. cameracaptured's prewarm trapped where the two reflections disagree.
-static void reflectionCheck(void) {
+static void reflectionCheck(NSString *path, NSArray<NSString *> *wanted) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    NSString *path = @"/System/Library/Frameworks/CoreImage.framework/ci_filters.metallib";
     NSData *bytes = [NSData dataWithContentsOfFile:path];
     logf_("reflection: device %s, %s %lu bytes", object_getClassName(device), path.lastPathComponent.UTF8String, (unsigned long)bytes.length);
     if (!device || !bytes) return;
@@ -63,20 +64,24 @@ static void reflectionCheck(void) {
     @try { apple = ((id (*)(id, SEL, dispatch_data_t, NSError **))base)(device, @selector(newLibraryWithData:error:), data, &error); }
     @catch (NSException *e) { logf_("reflection: Metal's library threw %s", e.reason.UTF8String); }
     logf_("reflection: Metal's library %s (%s)", object_getClassName(apple), apple ? "-" : error.description.UTF8String);
-    for (NSString *name in [names subarrayWithRange:NSMakeRange(0, MIN(names.count, (NSUInteger)3))]) {
-        for (int which = 0; which < 2; ++which) {
-            id<MTLLibrary> from = which ? apple : library;
+    for (NSString *name in wanted ?: [names subarrayWithRange:NSMakeRange(0, MIN(names.count, (NSUInteger)3))]) {
+        for (int which = 0; which < 4; ++which) {
+            id<MTLLibrary> from = (which & 1) ? apple : library;
             id function = nil;
-            @try { function = [from newFunctionWithName:name]; } @catch (NSException *e) { logf_("  %s threw %s", name.UTF8String, e.reason.UTF8String); }
+            @try {
+                function = (which & 2) ? [from newFunctionWithName:name constantValues:[MTLFunctionConstantValues new] error:&error]
+                                       : [from newFunctionWithName:name];
+            } @catch (NSException *e) { logf_("  %s threw %s", name.UTF8String, e.reason.UTF8String); }
             NSArray *args = nil; id ret = nil;
             @try {
                 args = [function respondsToSelector:arguments] ? ((NSArray *(*)(id, SEL))objc_msgSend)(function, arguments) : nil;
                 ret = [function respondsToSelector:returnType] ? ((id (*)(id, SEL))objc_msgSend)(function, returnType) : nil;
             } @catch (NSException *e) { logf_("  %s reflection threw %s", name.UTF8String, e.reason.UTF8String); }
-            logf_("  %s %s: %s type %ld, %lu arguments, return %s", which ? "Metal" : "device", name.UTF8String, object_getClassName(function),
+            logf_("  %s%s %s: %s type %ld, %lu arguments, return %s", (which & 1) ? "Metal" : "device", (which & 2) ? " specialized" : "",
+                  name.UTF8String, object_getClassName(function),
                   function ? (long)[(id<MTLFunction>)function functionType] : -1L, (unsigned long)args.count,
                   [[ret description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String ?: "nil");
-            for (id arg in args) logf_("    %s", [[arg description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+            for (id arg in [args subarrayWithRange:NSMakeRange(0, MIN(args.count, (NSUInteger)2))]) logf_("    %s", [[arg description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
         }
         error = nil;
         CIKernel *kernel = [CIKernel kernelWithFunctionName:name fromMetalLibraryData:bytes error:&error];
@@ -84,10 +89,74 @@ static void reflectionCheck(void) {
     }
 }
 
+// A visible (stitchable) function's reflection: Metal asks the GPU vendor's compiler backend for it, but the metallib carries an AIR
+// reflection buffer per function (reflection section after the bitcode, the function's RFLT offset, an RBUF tag). Can Metal's own
+// MTLFunctionReflectionInternal read it? Tried with the buffer and with its sized entry, as function types 5 and 6.
+static void stitchableReflectionCheck(NSString *path, NSString *name) {
+    NSData *file = [NSData dataWithContentsOfFile:path];
+    const uint8_t *d = file.bytes; const size_t n = file.length;
+    if (n < 88 || memcmp(d, "MTLB", 4)) return;
+    uint64_t listAt, bitcodeAt, bitcodeSize; memcpy(&listAt, d + 24, 8); memcpy(&bitcodeAt, d + 72, 8); memcpy(&bitcodeSize, d + 80, 8);
+    const size_t section = bitcodeAt + bitcodeSize;
+    uint32_t count; memcpy(&count, d + listAt, 4);
+    size_t at = listAt + 4; uint64_t rflt = UINT64_MAX;
+    for (uint32_t i = 0; i < count && at + 4 <= n; ++i) {
+        uint32_t length; memcpy(&length, d + at, 4);
+        const uint8_t *e = d + at + 4, *end = d + at + length; const char *entryName = ""; uint64_t entryRflt = UINT64_MAX;
+        while (e + 6 <= end && memcmp(e, "ENDT", 4)) {
+            uint16_t l; memcpy(&l, e + 4, 2);
+            if (!memcmp(e, "NAME", 4)) entryName = (const char *)e + 6;
+            if (!memcmp(e, "RFLT", 4) && l >= 8) memcpy(&entryRflt, e + 6, 8);
+            e += 6 + l;
+        }
+        if (!strcmp(entryName, name.UTF8String)) rflt = entryRflt;
+        at += length;
+    }
+    if (rflt == UINT64_MAX) { logf_("stitchable: %s has no RFLT", name.UTF8String); return; }
+    const uint8_t *rbuf = memmem(d + section + rflt, n - section - rflt, "RBUF", 4);
+    if (!rbuf) { logf_("stitchable: no RBUF after %llx", (unsigned long long)rflt); return; }
+    uint32_t rbufLength; memcpy(&rbufLength, rbuf + 4, 4);
+    uint32_t entryLength; memcpy(&entryLength, rbuf - 4, 4);
+    logf_("stitchable: %s RFLT %llx, RBUF at %lx, %u bytes, entry %u bytes", name.UTF8String, (unsigned long long)rflt,
+          (unsigned long)(rbuf - d), rbufLength, entryLength);
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    Class reflectionClass = objc_getClass("MTLFunctionReflectionInternal");
+    SEL init = sel_registerName("initWithDevice:reflectionData:functionType:options:");
+    SEL arguments = sel_registerName("arguments"), returnType = sel_registerName("returnType");
+    for (int variant = 0; variant < 3; ++variant) {
+        const uint8_t *start = variant == 0 ? rbuf + 8 : variant == 1 ? rbuf : rbuf - 4;
+        const size_t length = variant == 0 ? rbufLength : variant == 1 ? rbufLength + 8 : entryLength;
+        for (unsigned long type = 5; type <= 6; ++type) {
+            dispatch_data_t data = dispatch_data_create(start, length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+            id reflection = nil; NSArray *args = nil; id ret = nil;
+            @try {
+                reflection = ((id (*)(id, SEL, id, id, unsigned long, unsigned long))objc_msgSend)([reflectionClass alloc], init, device, data, type, 0);
+                args = [reflection respondsToSelector:arguments] ? ((NSArray *(*)(id, SEL))objc_msgSend)(reflection, arguments) : nil;
+                ret = [reflection respondsToSelector:returnType] ? ((id (*)(id, SEL))objc_msgSend)(reflection, returnType) : nil;
+            } @catch (NSException *e) { logf_("  variant %d type %lu threw %s", variant, type, e.reason.UTF8String); continue; }
+            logf_("  variant %d type %lu: %s, %lu arguments, return %s", variant, type, reflection ? "made" : "nil", (unsigned long)args.count,
+                  [[ret description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String ?: "nil");
+            for (id arg in [args subarrayWithRange:NSMakeRange(0, MIN(args.count, (NSUInteger)3))])
+                logf_("    %s", [[arg description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc > 1 && !strcmp(argv[1], "reflection")) { reflectionCheck(); return 0; }
-        reflectionCheck();
+        // A daemon without an entry in the jetsam properties may keep 6 MB while inactive (killed reading a Core Image library,
+        // houji root523/527/528; the job's JetsamProperties are not taken): MEMORYSTATUS_CMD_SET_MEMLIMIT_PROPERTIES, 512 MB fatal.
+        struct { int32_t active; uint32_t activeAttr; int32_t inactive; uint32_t inactiveAttr; } limits = {512, 1, 512, 1};
+        const int limited = memorystatus_control(7, getpid(), 0, &limits, sizeof limits);
+        logf_("houjicamtest memory limit 512 MB: %d", limited);
+        // PortraitFilters' kernels: cameracaptured's prewarm trapped on _pf_highKey's reflection (houji root524-526). On request only:
+        // reading the reflection buffer as its sized entry crashed (root530).
+        if (argc > 1 && !strcmp(argv[1], "reflection")) {
+            NSString *portrait = @"/System/Library/CoreImage/PortraitFilters.cifilter/portrait_filters.metallib";
+            reflectionCheck(portrait, @[@"_pf_highKey", @"_pf_kickLightKernel_pos"]);
+            stitchableReflectionCheck(portrait, @"_pf_highKey");
+            return 0;
+        }
         logf_("houjicamtest starting (pid %d), camera authorization %ld", getpid(),
               (long)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]);
         NSArray *types = @[AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeBuiltInUltraWideCamera,
