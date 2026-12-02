@@ -72,6 +72,17 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
   on this image is, with `CMIOExtensionMachServiceName` in its Info.plist and `com.apple.private.cmio.extension.configuration`.
+- **iOS side, stage A1** (`camera-ios/houjicamd.m`, `camera-ios/houjicamtest.m`, `scripts/build-camera-userspace.py`, run on the
+  Mac): houjicamd is a CMIOExtension provider (one device "Houji Camera", a 1280x720 420v stream of synthetic colour bars at 30 fps)
+  started by launchd through that launch event; houjicamtest lists the capture devices and runs an AVCaptureSession on it. Both sit
+  in `/usr/libexec` through the `wifi-userspace` mount (`ngpu/wifi-bin`), their jobs merged into the seed's launchd cache, their
+  hashes in the trust cache (seed leanlc58). The capture server is cameracaptured (iOS 27 has no mediaserverd; its job excludes
+  only HomePods); the board disables it (`PE_builtin_boot_args` disable-jobs), so camera boots pass `disable-jobs=x` to override.
+  root501: cameracaptured found the provider and connected (`client connected: pid 61`), then crashed and restarted every ~6 s
+  ("Process crashed: cameracaptured. Too many corpses"; no crash reports on this seed), each new instance connecting again;
+  houjicamtest (camera access granted) saw only the configured "Back Camera" (built-in wide angle), never "Houji Camera". Next:
+  why cameracaptured dies (houjicamd A1b, seed leanlc59, logs every property request and reports a USB transport instead of
+  built-in; not yet booted).
 
 ## Boot images
 

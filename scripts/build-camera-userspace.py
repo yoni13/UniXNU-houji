@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Build and sign the camera userspace (houjicamd, houjicamtest) and a launchd cache with their jobs.
+
+Run this on macOS with Xcode. The iPhoneOS SDK ships CoreMediaIO without headers (the .tbd exports the CMIOExtension classes), so
+the macOS SDK's CMIOExtension headers are copied with their API_UNAVAILABLE(ios, ...) markers removed. Outputs are local
+installation material: do not commit them.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+LABEL = "org.unixnu.houjicam"
+TEST_LABEL = "org.unixnu.houjicamtest"
+XCODE = "/Applications/Xcode_26.6.app/Contents/Developer"
+
+
+def run(*command, **kwargs):
+    return subprocess.run([str(x) for x in command], check=True, **kwargs)
+
+
+def cdhash(path):
+    detail = subprocess.run(["codesign", "--display", "--verbose=4", str(path)],
+                            check=True, capture_output=True, text=True).stderr
+    match = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M)
+    if not match:
+        raise SystemExit(f"no SHA-1 CDHash reported for {path}")
+    return match.group(1)
+
+
+def headers(work):
+    source = Path(XCODE) / "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/CoreMediaIO.framework/Headers"
+    target = work / "include/CoreMediaIO"
+    target.mkdir(parents=True)
+    for header in sorted(source.glob("CMIOExtension*.h")):
+        text = re.sub(r"API_UNAVAILABLE\([^)]*\)", "", header.read_text())
+        (target / header.name).write_text(text)
+    return work / "include"
+
+
+def build(source, output, include, info, entitlements, identifier):
+    env = {"DEVELOPER_DIR": XCODE, "PATH": "/usr/bin:/bin"}
+    command = ["xcrun", "-sdk", "iphoneos", "clang", "-arch", "arm64", "-mios-version-min=17.0", "-fobjc-arc", "-O2",
+               "-I", include, "-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
+               "-framework", "CoreMediaIO", "-framework", "AVFoundation", "-o", output, source]
+    if info:
+        command += ["-sectcreate", "__TEXT", "__info_plist", info]
+    run(*command, env=env)
+    output.chmod(0o755)
+    run("codesign", "--force", "--sign", "-", "--pagesize", "4096", "--identifier", identifier,
+        "--entitlements", entitlements, output)
+    run("codesign", "--verify", "--strict", output)
+    return cdhash(output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--launchd-cache", type=Path, required=True,
+                        help="the launchd cache the seed uses now (it is extended, not replaced)")
+    args = parser.parse_args()
+    out = args.output.resolve()
+    shutil.rmtree(out, ignore_errors=True)
+    for name in ("bin", "daemons", "xpc", "work"):
+        (out / name).mkdir(parents=True, exist_ok=True)
+    include = headers(out / "work")
+    camera = ROOT / "camera-ios"
+    info = out / "work/Info.plist"
+    info.write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": LABEL, "CFBundleExecutable": "unixnu-houjicamd", "CFBundleName": "Houji Camera",
+        "CFBundleDisplayName": "Houji Camera", "CFBundleInfoDictionaryVersion": "6.0", "CFBundleVersion": "1",
+        "CFBundleShortVersionString": "1.0", "CFBundleSupportedPlatforms": ["iPhoneOS"],
+        "CMIOExtension": {"CMIOExtensionMachServiceName": LABEL}, "NSSystemExtensionUsageDescription": ""}))
+    daemon_ent = out / "work/houjicamd.entitlements"
+    daemon_ent.write_bytes(plistlib.dumps({
+        "com.apple.private.cmio.extension.configuration": True,
+        "com.apple.private.security.no-container": True,
+        "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
+    test_ent = out / "work/houjicamtest.entitlements"
+    test_ent.write_bytes(plistlib.dumps({
+        "com.apple.private.security.no-container": True,
+        "com.apple.private.tcc.allow": ["kTCCServiceCamera"],
+        "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
+    daemon_hash = build(camera / "houjicamd.m", out / "bin/unixnu-houjicamd", include, info, daemon_ent, LABEL)
+    test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, None, test_ent, TEST_LABEL)
+    (out / f"daemons/{LABEL}.plist").write_bytes(plistlib.dumps({
+        "Label": LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamd"], "MachServices": {LABEL: True},
+        "LaunchEvents": {"com.apple.cmio.registerassistantservice.system-extensions.matching": {
+            f"{LABEL}.extension.discovery": {"CMIOExtensionBundleIdentifier": LABEL}}},
+        "UserName": "mobile", "POSIXSpawnType": "Interactive"}))
+    (out / f"daemons/{TEST_LABEL}.plist").write_bytes(plistlib.dumps({
+        "Label": TEST_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamtest"], "RunAtLoad": True,
+        "StartInterval": 600, "UserName": "mobile", "POSIXSpawnType": "Interactive"}))
+    builder = ROOT.parent / "UniXNU/scripts/build-boot-runtime.py"
+    spec = importlib.util.spec_from_file_location("boot_runtime", builder)
+    runtime = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime)
+    cache = out / "xpc/launchd.plist"
+    cache_report = runtime.merge_launchd_cache(args.launchd_cache, out / "daemons", cache)
+    cache_report.update(runtime.sign_launchd_cache(cache))
+    files = [p for p in out.rglob("*") if p.is_file() and p.name != "report.json" and "work" not in p.parts]
+    report = {"daemon_cdhash": daemon_hash, "test_cdhash": test_hash, "launchd_cache_cdhash": cache_report["cdhash"],
+              "cache": cache_report, "bytes": {str(p.relative_to(out)): p.stat().st_size for p in files},
+              "sha256": {str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(f"camera userspace: trust={daemon_hash},{test_hash},{cache_report['cdhash']}")
+
+
+if __name__ == "__main__":
+    main()

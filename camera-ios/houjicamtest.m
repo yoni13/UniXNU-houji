@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// houjicamtest: the AVFoundation side of the houji camera check. Lists the capture devices iOS offers (built-in and external),
+// opens the one named "Houji Camera" (houjicamd's CoreMediaIO extension device) in an AVCaptureSession with a video data output,
+// and logs how many frames arrive, their size and format, and the luma at a few points, for 20 s. Log:
+// /private/var/tmp/houjicamtest.log.
+#import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
+#include <stdarg.h>
+#include <stdio.h>
+
+static FILE *gLog;
+static void logf_(const char *fmt, ...) {
+    if (!gLog) gLog = fopen("/private/var/tmp/houjicamtest.log", "a");
+    if (!gLog) return;
+    va_list ap; va_start(ap, fmt);
+    fprintf(gLog, "%.3f ", CFAbsoluteTimeGetCurrent()); vfprintf(gLog, fmt, ap); fputc('\n', gLog); fflush(gLog);
+    va_end(ap);
+}
+
+@interface HCTSink : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+@property(atomic) unsigned frames;
+@end
+@implementation HCTSink
+- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer fromConnection:(AVCaptureConnection *)connection {
+    const unsigned n = ++self.frames;
+    if (n != 1 && n % 30) return;
+    CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!buffer) { logf_("frame %u without an image buffer", n); return; }
+    CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    const size_t w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer);
+    const OSType f = CVPixelBufferGetPixelFormatType(buffer);
+    uint8_t *y = CVPixelBufferIsPlanar(buffer) ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer);
+    const size_t stride = CVPixelBufferIsPlanar(buffer) ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer);
+    unsigned s[4] = {0};
+    if (y) for (unsigned i = 0; i < 4; ++i) s[i] = y[(h / 2) * stride + (w * (2 * i + 1) / 8) * (CVPixelBufferIsPlanar(buffer) ? 1 : 4)];
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    logf_("frame %u: %zux%zu format %c%c%c%c, samples %u %u %u %u", n, w, h, (char)(f >> 24), (char)(f >> 16), (char)(f >> 8), (char)f,
+          s[0], s[1], s[2], s[3]);
+}
+@end
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        logf_("houjicamtest starting (pid %d), camera authorization %ld", getpid(),
+              (long)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]);
+        NSArray *types = @[AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeBuiltInWideAngleCamera];
+        AVCaptureDevice *chosen = nil;
+        for (int attempt = 0; attempt < 20 && !chosen; ++attempt) {
+            AVCaptureDeviceDiscoverySession *discovery =
+                [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo
+                                                                        position:AVCaptureDevicePositionUnspecified];
+            logf_("attempt %d: %lu devices", attempt, (unsigned long)discovery.devices.count);
+            for (AVCaptureDevice *d in discovery.devices) {
+                logf_("  device %s (%s) type %s", d.localizedName.UTF8String, d.uniqueID.UTF8String, d.deviceType.UTF8String);
+                if ([d.localizedName isEqualToString:@"Houji Camera"]) chosen = d;
+            }
+            if (!chosen) [NSThread sleepForTimeInterval:3];
+        }
+        if (!chosen) { logf_("no Houji Camera device"); return 1; }
+        NSError *error = nil;
+        AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:chosen error:&error];
+        if (!input) { logf_("input failed: %s", error.description.UTF8String); return 1; }
+        AVCaptureSession *session = [AVCaptureSession new];
+        if (![session canAddInput:input]) { logf_("session refuses the input"); return 1; }
+        [session addInput:input];
+        AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
+        HCTSink *sink = [HCTSink new];
+        [output setSampleBufferDelegate:sink queue:dispatch_queue_create("houjicamtest.frames", DISPATCH_QUEUE_SERIAL)];
+        if (![session canAddOutput:output]) { logf_("session refuses the output"); return 1; }
+        [session addOutput:output];
+        [[NSNotificationCenter defaultCenter] addObserverForName:AVCaptureSessionRuntimeErrorNotification object:session queue:nil
+                                                      usingBlock:^(NSNotification *note) {
+            logf_("runtime error: %s", [note.userInfo[AVCaptureSessionErrorKey] description].UTF8String);
+        }];
+        [session startRunning];
+        logf_("session running: %d", session.isRunning);
+        for (int i = 0; i < 20; ++i) { [NSThread sleepForTimeInterval:1]; }
+        logf_("after 20 s: %u frames", sink.frames);
+        [session stopRunning];
+    }
+    return 0;
+}
