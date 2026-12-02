@@ -91,6 +91,28 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   addresses after a call). The preload mask is the CoreMedia preference `preload_shaders_mask` (domain com.apple.coremedia,
   default -1); seed leanlc61 sets it to 0 for mobile. root505 (leanlc61): cameracaptured still restarts every ~6 s; the crash
   log of that seed is not taken yet (the board's USB connector dropped root506 at boot).
+- root507-510: the exception is `-[NBFunctionConstant required]: unrecognized selector` (the AdrenoMetal function constants
+  answered only `-isRequired`); `scripts/adrenometal-zzzzzzzzz-fc-required.patch` (gpu52; the Mac's GPU build applies an explicit
+  patch list, which now names it) ends it: no exception on root509/510. The mask preference does not gate the crashing part:
+  `PrewarmThreadSafeSBPs` runs at the end of the preload block whatever the mask.
+- **Unified log** (`camera-ios/houjilog.m`, seed leanlc66+): a root daemon streams the camera processes' os_log through
+  LoggingSupport's live stream (diagnosticd; entitlement `com.apple.private.logging.stream`) into `/private/var/tmp/houjilog.log`,
+  and Data's `preferences/Logging` (what `/Library/Preferences` links to) makes the cameracapture, coremedia and cmio subsystems
+  public at debug level. Many events are still dropped while cameracaptured starts. `OS_ACTIVITY_DT_MODE` gave nothing (root512).
+- What the log shows (root515/516): cameracaptured receives the CoreMediaIO device change, creates a FigCaptureDevice for houjicamd's
+  device 6B6F7568-... (stream "Houji Camera", position back; "did not find front wide camera") and, there being no ISP camera,
+  publishes it as the default built-in device: AVFoundation's single "Back Camera" (`built-in_video:0`, wide angle, Apple Inc.)
+  with seven 420v formats from 192x144 to houjicamd's 1280x720, all 30 fps, is houjicamd's device. houjicamtest (now taking the
+  first device when none is named "Houji Camera") opens it on root516, but the session does not run (`isRunning` 0, no frames, no
+  runtime error): cameracaptured kept restarting (pids 61, 378, 434, 448 within about 3 minutes).
+- root517 (`crashlog=cameracaptured`, Data resumed): SIGTRAP every ~20 s, `brk #1` in `CIKernelReflection::consolidate`
+  (a libc++ bounds trap: the kernel string's reflection has more arguments than the Metal function's) under
+  `+[CIKernel kernelWithString:fromMetalLibraryData:]`, `-[CIImage imageByApplyingFilter:...]`, `PrewarmThreadSafeSBPs`,
+  `__FigCapturePreloadShadersInternal_block_invoke_2`; slide 0x1d240000 (13 of 15 return addresses after a call). Core Image
+  reflects a -cikernel function through `-[MTLFunction arguments]` and `returnType` (Metal's `_MTLFunctionInternal` reads them
+  from the metallib's public metadata); AdrenoMetal's NBFunction lacks both and its missing-selector fallback answers nil.
+  Seed leanlc67 sets `CI_ENABLE_METAL_GPU=0` in cameracaptured's environment (Core Image reads it with getenv) as a first
+  workaround; the real fix is the two selectors in the plugin. Not verified yet: the board's USB connector dropped root518.
 
 ## Boot images
 
