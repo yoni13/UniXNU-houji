@@ -591,6 +591,14 @@ int apple80211(bool set, apple80211req &rq) {
       uint32_t scanType = 0; if (type == kScanReq) memcpy(&scanType, buf + 0x34, 4);
       { static unsigned said; if (said++ < 16) log(6, "wifi-net: scan request: scan type %u, ssid length %u, %d networks held", scanType, ssidLength, nw_wifi_bss_count()); }
       // The held results are asked for: the list is read from its start and no scan runs (none held yet: a scan, as for the other types).
+      // wsd=1 (opt-in): iOS 27's auto-join issues this type and waits for the scan-done event (root491: the scan never completed, so
+      // the known network was never chosen after a restart); answered from the held results, scan-done follows after a second.
+      static int wsd = -1;
+      if (wsd < 0) { uint32_t v = 0; wsd = PE_parse_boot_argn("wsd", &v, sizeof v) && v == 1; }
+      if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0 && wsd) {
+        if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
+        gScanning = 1; gScanCursor = 0; gResultsShown = 24; uint64_t at; clock_interval_to_deadline(1000, kMillisecondScale, &at);
+        thread_call_enter_delayed(gCachedScan, at); return 0; }
       if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) { gScanCursor = 0; gResultsShown = 24; return 0; }
       // joining or joined: a scan takes the radio off channel for seconds and the access point's beacons and handshake frames are missed, so
       // the daemon gets the last results instead
