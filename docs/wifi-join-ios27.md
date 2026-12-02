@@ -68,7 +68,12 @@ Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered
        new one"; "auto-join failed with no network found" though the scans held yun10122 on 2.4 and 5 GHz). SetupAssistant's
        `BYSetupAssistantHasCompletedInitialRun` reads `SetupFinishedAllSteps` from `com.apple.purplebuddy` with the per-user
        preferences call; wifid runs as root, and the seed set the domain for mobile only (SpringBoard, as mobile, treats setup as
-       done). Seed leanlc57 also writes it for root.
+       done). Seed leanlc57 also writes it for root; with it (root496) wifid logs "Setup is completed".
+    Result (root495 data-reset and join, root496 restart, all defaults on, `afq=1` only): Settings lists yun10122 under "Known
+    Network" and one tap joins it without asking for the password (the keychain item survived). It is **not joined
+    automatically yet**: auto-join scans, prepares 7-48 candidate records and still ends "auto-join failed with no network found";
+    only Settings' own scans are ingested ("ingested 13 networks"), auto-join's never ("ingested 0 networks"). The matching runs in
+    CoreWiFi, which logs to os_log only (not in wifimanager.log; this seed keeps no unified log), so its reason is not seen yet.
     Also tried, no effect: the `LinkUpEventAfter4way` WiFiManager feature flag off through a Data override (leanlc55,
     `/private/var/preferences/FeatureFlags/Domain/WiFiManager.plist`), `wre=1`, `dpn=1`, `aks-sls=3`. The iOS 18 port's keychain
     fix (AKS selectors 10/11) is present here and works.
