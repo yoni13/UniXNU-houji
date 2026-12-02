@@ -50,7 +50,8 @@ def build(source, output, include, info, entitlements, identifier):
     env = {"DEVELOPER_DIR": XCODE, "PATH": "/usr/bin:/bin"}
     command = ["xcrun", "-sdk", "iphoneos", "clang", "-arch", "arm64", "-mios-version-min=17.0", "-fobjc-arc", "-O2",
                "-I", include, "-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
-               "-framework", "CoreMediaIO", "-framework", "AVFoundation", "-o", output, source]
+               "-framework", "CoreMediaIO", "-framework", "AVFoundation", "-framework", "Metal", "-framework", "CoreImage",
+               "-o", output, source]
     if info:
         command += ["-sectcreate", "__TEXT", "__info_plist", info]
     run(*command, env=env)
@@ -119,6 +120,8 @@ def main():
     if len(jobs) != 1:
         raise SystemExit("expected one com.apple.cameracaptured job")
     jobs[0]["StandardErrorPath"] = jobs[0]["StandardOutPath"] = "/private/var/tmp/cameracaptured.err"
+    # The Adreno Metal plugin's refusals (NBLOG) on that stderr too.
+    jobs[0].setdefault("EnvironmentVariables", {})["NMB_LOG_STDERR"] = "1"
     cache.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_BINARY))
     cache_report.update(runtime.sign_launchd_cache(cache))
     files = [p for p in out.rglob("*") if p.is_file() and p.name != "report.json" and "work" not in p.parts]

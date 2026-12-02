@@ -5,6 +5,10 @@
 // Log: /private/var/tmp/houjicamtest.log.
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreImage/CoreImage.h>
+#import <Metal/Metal.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -39,8 +43,51 @@ static void logf_(const char *fmt, ...) {
 }
 @end
 
+// Core Image's reflection of a Metal library kernel (CIKernelReflection::reflect reads -arguments and -returnType of the function): what
+// the system device's functions answer, and what Metal's own library of the same data (the base _MTLDevice's newLibraryWithData:error:)
+// answers. cameracaptured's prewarm trapped where the two reflections disagree.
+static void reflectionCheck(void) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    NSString *path = @"/System/Library/Frameworks/CoreImage.framework/ci_filters.metallib";
+    NSData *bytes = [NSData dataWithContentsOfFile:path];
+    logf_("reflection: device %s, %s %lu bytes", object_getClassName(device), path.lastPathComponent.UTF8String, (unsigned long)bytes.length);
+    if (!device || !bytes) return;
+    dispatch_data_t data = dispatch_data_create(bytes.bytes, bytes.length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithData:data error:&error];
+    SEL externs = sel_registerName("externFunctionNames"), arguments = sel_registerName("arguments"), returnType = sel_registerName("returnType");
+    NSArray *names = [(id)library respondsToSelector:externs] ? ((NSArray *(*)(id, SEL))objc_msgSend)(library, externs) : library.functionNames;
+    logf_("reflection: library %s (%s), %lu names", object_getClassName(library), error.description.UTF8String ?: "-", (unsigned long)names.count);
+    IMP base = class_getMethodImplementation(objc_getClass("_MTLDevice"), @selector(newLibraryWithData:error:));
+    id apple = nil;
+    @try { apple = ((id (*)(id, SEL, dispatch_data_t, NSError **))base)(device, @selector(newLibraryWithData:error:), data, &error); }
+    @catch (NSException *e) { logf_("reflection: Metal's library threw %s", e.reason.UTF8String); }
+    logf_("reflection: Metal's library %s (%s)", object_getClassName(apple), apple ? "-" : error.description.UTF8String);
+    for (NSString *name in [names subarrayWithRange:NSMakeRange(0, MIN(names.count, (NSUInteger)3))]) {
+        for (int which = 0; which < 2; ++which) {
+            id<MTLLibrary> from = which ? apple : library;
+            id function = nil;
+            @try { function = [from newFunctionWithName:name]; } @catch (NSException *e) { logf_("  %s threw %s", name.UTF8String, e.reason.UTF8String); }
+            NSArray *args = nil; id ret = nil;
+            @try {
+                args = [function respondsToSelector:arguments] ? ((NSArray *(*)(id, SEL))objc_msgSend)(function, arguments) : nil;
+                ret = [function respondsToSelector:returnType] ? ((id (*)(id, SEL))objc_msgSend)(function, returnType) : nil;
+            } @catch (NSException *e) { logf_("  %s reflection threw %s", name.UTF8String, e.reason.UTF8String); }
+            logf_("  %s %s: %s type %ld, %lu arguments, return %s", which ? "Metal" : "device", name.UTF8String, object_getClassName(function),
+                  function ? (long)[(id<MTLFunction>)function functionType] : -1L, (unsigned long)args.count,
+                  [[ret description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String ?: "nil");
+            for (id arg in args) logf_("    %s", [[arg description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+        }
+        error = nil;
+        CIKernel *kernel = [CIKernel kernelWithFunctionName:name fromMetalLibraryData:bytes error:&error];
+        logf_("  CIKernel %s: %s (%s)", name.UTF8String, kernel ? "made" : "nil", error.description.UTF8String ?: "-");
+    }
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc > 1 && !strcmp(argv[1], "reflection")) { reflectionCheck(); return 0; }
+        reflectionCheck();
         logf_("houjicamtest starting (pid %d), camera authorization %ld", getpid(),
               (long)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]);
         NSArray *types = @[AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeBuiltInUltraWideCamera,
