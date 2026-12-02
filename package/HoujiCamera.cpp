@@ -2,7 +2,8 @@
 // Camera bring-up on houji (Xiaomi 14), stage 1: power each camera in turn and find what answers on its bus, then power it down again.
 // iOS 27: ported unchanged in function from the iOS 16/18 port (fork kernel/overlay/iokit/Kernel/houji-camera/HoujiCamera.cpp, verified
 // there: all four sensors answered with their chip IDs). Runs only on request, from the USB console: "camera probe" (all cells),
-// "camera probe N" (cell N only); "camera" prints the last result.
+// "camera probe N" (cell N only); "camera stream": stage 2a, the tele sensor streaming its test pattern (frame counter read back);
+// "camera state" prints the last result.
 // Facts from the handset's stock dtbo (fragments 67-70, qcom,cam-sensorN): the front sensor (cell 1) and its EEPROM sit on QUP2 SE1's
 // I2C (SDA GPIO 4, SCL GPIO 5); the rear ones on CCI: CCI0 master 0 (GPIO 113/114) tele, CCI0 master 1 (115/116) wide, CCI1 master 0
 // (117/118, fragment@69's cci_i2c_*2 pins) ultra-wide. Each
@@ -17,6 +18,7 @@
 #include <pexpert/pexpert.h>
 #include <string.h>
 #include "QcomRpmh.h"
+#include "S5kjn1Tables.h"   // GPL-2.0 register data from the Linux S5KJN1 driver
 
 // [0] stage (negative: the step that failed), [1] rails found (bit 0 BOB2, then 3 bits per cell), [2] last mclk branch after enable,
 // [3] devices answering, [4..7] the first addresses (cell << 8 | address), [8] Titan top GDSC (high bits of GDSCR; bit 0: power-up
@@ -88,6 +90,15 @@ int read16(uint8_t addr, uint16_t reg) {
     stop();
     return v;
 }
+// a 16-bit register address and a 16-bit value (the S5KJN1 tables' CCI_REG16 writes, high byte first); an 8-bit value with bytes == 1
+bool write16(uint8_t addr, uint16_t reg, uint16_t value, unsigned bytes = 2) {
+    start();
+    bool ok = writeByte((uint8_t)(addr << 1)) && writeByte((uint8_t)(reg >> 8)) && writeByte((uint8_t)reg);
+    if (ok && bytes == 2) ok = writeByte((uint8_t)(value >> 8));
+    if (ok) ok = writeByte((uint8_t)value);
+    stop();
+    return ok;
+}
 
 // ---- RPMh: the camera rails through active TCS 2 (the ADSP uses 1, Wi-Fi 0) ----
 struct Rpmh {
@@ -138,12 +149,15 @@ const Camera kCameras[4] = {
     {"tele", 113, 114, 103, 110, 125, 0x15054, 0x1506c, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoe1", 1104, false}},
 };
 volatile int32_t gOnly = -1;   // a console request for one cell
+volatile bool gStreamRequest;   // "camera stream": stage 2a on the tele camera
 
-unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
+struct Powered {unsigned pins[5]; uint32_t saved[5]; uint32_t found; bool running;};
+// supplies, MCLK and reset for one camera, its bus released (the stage-1 sequence)
+Powered powerUp(Rpmh &rpmh, unsigned cell) {
     const Camera &c = kCameras[cell];
     kSda = c.sda; kScl = c.scl;
-    const unsigned pins[5] = {c.sda, c.scl, c.reset, c.mclkPin, c.vanaGpio >= 0 ? (unsigned)c.vanaGpio : c.reset};
-    uint32_t saved[5];
+    Powered pw = {{c.sda, c.scl, c.reset, c.mclkPin, c.vanaGpio >= 0 ? (unsigned)c.vanaGpio : c.reset}, {}, 0, false};
+    unsigned *pins = pw.pins; uint32_t *saved = pw.saved;
     for (unsigned i = 0; i < 5; ++i) saved[i] = pinCfg(pins[i]);
     IOLog("HOUJI CAMERA: cell %u %s, pins before: sda %08x scl %08x reset %08x mclk %08x vana %08x\n", cell, c.name, saved[0], saved[1],
           saved[2], saved[3], saved[4]);
@@ -172,6 +186,26 @@ unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
     IOSleep(1);
     IOLog("HOUJI CAMERA: cell %u rails %x, mclk %s (rcg cmd %08x cbcr %08x), bus idle sda %u scl %u\n", cell, found,
           running ? "running" : "NOT running", (unsigned)rcg[0], (unsigned)*cbcr, (unsigned)(pinIo(kSda) & 1), (unsigned)(pinIo(kScl) & 1));
+    pw.found = found; pw.running = running;
+    return pw;
+}
+// reset, pins back, clock, supplies in reverse (shared ones stay)
+void powerDown(Rpmh &rpmh, unsigned cell, const Powered &pw) {
+    const Camera &c = kCameras[cell];
+    pinGpio(c.reset, true, 0);
+    if (c.vanaGpio >= 0) pinGpio((unsigned)c.vanaGpio, true, 0);
+    IOSleep(1);
+    for (unsigned i = 0; i < 5; ++i) pinCfg(pw.pins[i]) = pw.saved[i];
+    dsb();
+    volatile uint32_t *cbcr = gCamcc.va + c.cbcr / 4;
+    *cbcr &= ~1u; dsb();
+    if (!c.vdig.keep) rpmh.ldo(c.vdig.name, 0, false);
+    if (c.vana.name && !c.vana.keep) rpmh.ldo(c.vana.name, 0, false);
+    if (!c.vio.keep) rpmh.ldo(c.vio.name, 0, false);
+}
+unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
+    const Camera &c = kCameras[cell];
+    const Powered pw = powerUp(rpmh, cell);
     unsigned count = 0;
     if ((pinIo(kSda) & 1) && (pinIo(kScl) & 1)) for (uint8_t a = 0x08; a < 0x78; ++a) {
         if (!probe(a)) continue;
@@ -183,17 +217,46 @@ unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
               o0 & 0xff, o1 & 0xff, o2 & 0xff, s0 & 0xff, s1 & 0xff, m0 & 0xff, m1 & 0xff);
     }
     IOLog("HOUJI CAMERA: cell %u %s: %u devices\n", cell, c.name, count);
-    // power down: reset, pins back, clock, supplies in reverse (shared ones stay)
-    pinGpio(c.reset, true, 0);
-    if (c.vanaGpio >= 0) pinGpio((unsigned)c.vanaGpio, true, 0);
-    IOSleep(1);
-    for (unsigned i = 0; i < 5; ++i) pinCfg(pins[i]) = saved[i];
-    dsb();
-    *cbcr &= ~1u; dsb();
-    if (!c.vdig.keep) rpmh.ldo(c.vdig.name, 0, false);
-    if (c.vana.name && !c.vana.keep) rpmh.ldo(c.vana.name, 0, false);
-    if (!c.vio.keep) rpmh.ldo(c.vio.name, 0, false);
+    powerDown(rpmh, cell, pw);
     return count;
+}
+
+// Stage 2a, the tele S5KJN1 (cell 3, address 0x2d) alone: the Linux driver's stream start (s5kjn1_enable_streams: version and page
+// writes, init_array_setting, the 4080x3072 mode), with EXTCLK (0x0136) set to the 19.2 MHz this MCLK runs at instead of the table's
+// 24 MHz (the PLLs then run 20 % slower), the colour-bar test pattern (0x0600 = 2), streaming on (0x0100 = 1), then the frame counter
+// (0x0005) sampled for about 1.5 s: it counts only while frames go out on the MIPI lanes. Streaming off and the camera powered down
+// afterwards. Nothing receives the lanes yet (no CSIPHY), so no memory is written.
+constexpr unsigned kTeleCell = 3; constexpr uint8_t kTeleAddr = 0x2d;
+volatile int32_t gStreamResult[6];   // [0] stage, [1] failed writes, [2..5] frame counter samples
+void streamTele(Rpmh &rpmh) {
+    volatile int32_t *r = gStreamResult;
+    for (unsigned i = 0; i < 6; ++i) r[i] = 0;
+    const Powered pw = powerUp(rpmh, kTeleCell);
+    r[0] = 1;
+    unsigned failed = 0;
+    auto w = [&](uint16_t reg, uint16_t value, unsigned bytes = 2) {if (!write16(kTeleAddr, reg, value, bytes)) ++failed;};
+    const int id0 = read16(kTeleAddr, 0x0000), id1 = read16(kTeleAddr, 0x0001);
+    w(0x6028, 0x4000); w(0x0000, 0x0003); w(0x0000, 0x38e1); w(0x001e, 0x0007); w(0x6028, 0x4000); w(0x6010, 0x0001);
+    IOSleep(6);
+    w(0x6226, 0x0001);
+    IOSleep(11);
+    for (const S5kjn1Reg &x : kS5kjn1Init) w(x.reg, x.value);
+    for (const S5kjn1Reg &x : kS5kjn1Mode4080x3072) w(x.reg, x.value);
+    w(0x0136, 0x1333);   // EXTCLK 19.2 MHz (8.8 fixed point)
+    w(0x0600, 0x0002);   // colour bars
+    r[0] = 2; r[1] = (int32_t)failed;
+    w(0x0100, 0x01, 1);
+    r[0] = 3;
+    static const unsigned waits[4] = {50, 200, 500, 700};
+    for (unsigned i = 0; i < 4; ++i) {IOSleep(waits[i]); r[2 + i] = read16(kTeleAddr, 0x0005);}
+    const int mode = read16(kTeleAddr, 0x0100), clk0 = read16(kTeleAddr, 0x0136), clk1 = read16(kTeleAddr, 0x0137);
+    IOLog("HOUJI CAMERA STREAM: tele id %02x%02x, %u of %u writes not acknowledged, mode reg %02x, extclk %02x%02x, frame counter %d %d %d %d\n",
+          id0 & 0xff, id1 & 0xff, failed, (unsigned)(sizeof kS5kjn1Init / sizeof *kS5kjn1Init + sizeof kS5kjn1Mode4080x3072 / sizeof *kS5kjn1Mode4080x3072 + 10),
+          mode & 0xff, clk0 & 0xff, clk1 & 0xff, (int)r[2], (int)r[3], (int)r[4], (int)r[5]);
+    w(0x0100, 0x00, 1);
+    IOSleep(50);
+    powerDown(rpmh, kTeleCell, pw);
+    r[0] = 4;
 }
 
 void cameraThread(void *, wait_result_t) {
@@ -218,6 +281,14 @@ void cameraThread(void *, wait_result_t) {
     const bool gdscOn = waitBits(&gdsc[1], 1u << 16, true, 5000);
     cs[8] = (int32_t)((gdsc[0] & 0xfffff000u) | (gdscOn ? 1u : 0u));
     cs[0] = 3;
+    if (gStreamRequest) {
+        gStreamRequest = false;
+        streamTele(rpmh);
+        *gdsc |= 1u; dsb();
+        rpmh.close();
+        cs[0] = 7;
+        return;
+    }
     unsigned total = 0;
     const int only = gOnly;
     for (unsigned cell = 0; cell < 4; ++cell) {
@@ -240,9 +311,11 @@ extern "C" void houji_camera_report(void) {
 // USB console "camera probe [CELL]": run the probe (again, once the previous run has finished (stage 7) or failed); anything else prints
 // the last result
 extern "C" void houji_camera_command(const char *what) {
-    if (strncmp(what, "probe", 5)) {houji_camera_report(); return;}
+    const bool stream = !strncmp(what, "stream", 6);
+    if (strncmp(what, "probe", 5) && !stream) {houji_camera_report(); return;}
     if (native_camera_stats[0] > 0 && native_camera_stats[0] != 7) {IOLog("HOUJI CAMERA: busy (stage %d)\n", native_camera_stats[0]); return;}
-    gOnly = (what[5] == ' ' && what[6] >= '0' && what[6] <= '3') ? what[6] - '0' : -1;
+    gStreamRequest = stream;
+    gOnly = (!stream && what[5] == ' ' && what[6] >= '0' && what[6] <= '3') ? what[6] - '0' : -1;
     if (!native_camera_stats[0]) native_camera_stats[0] = 7;
     thread_t t = nullptr;
     if (kernel_thread_start(cameraThread, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
