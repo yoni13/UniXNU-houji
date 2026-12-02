@@ -81,8 +81,16 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   root501: cameracaptured found the provider and connected (`client connected: pid 61`), then crashed and restarted every ~6 s
   ("Process crashed: cameracaptured. Too many corpses"; no crash reports on this seed), each new instance connecting again;
   houjicamtest (camera access granted) saw only the configured "Back Camera" (built-in wide angle), never "Houji Camera". Next:
-  why cameracaptured dies (houjicamd A1b, seed leanlc59, logs every property request and reports a USB transport instead of
-  built-in; not yet booted).
+  why cameracaptured dies.
+- root502 (leanlc59, USB transport, property requests logged): cameracaptured asks provider, device and stream properties (all
+  answered), asks again about 5 s later and dies a second after: unrelated to the answers. root504 with `crashlog=cameracaptured`
+  (`patches/xnu/houji-crash-log.patch`, opt-in: a named process's fatal exit as kernel lines; the seed writes no crash reports,
+  the kernel's corpses run out on widget crashes first): SIGABRT from an uncaught exception (libc++abi `failed_throw`,
+  `_objc_terminate`, `abort_message`) thrown in CMCapture's `FigCapturePreloadShadersInternal` block (`PrewarmThreadSafeSBPs`),
+  the capture stack's Metal shader preloading at start; shared cache slide 0x175bc000 (the only one placing all 20 return
+  addresses after a call). The preload mask is the CoreMedia preference `preload_shaders_mask` (domain com.apple.coremedia,
+  default -1); seed leanlc61 sets it to 0 for mobile. root505 (leanlc61): cameracaptured still restarts every ~6 s; the crash
+  log of that seed is not taken yet (the board's USB connector dropped root506 at boot).
 
 ## Boot images
 
