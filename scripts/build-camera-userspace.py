@@ -119,10 +119,6 @@ def main():
     if len(jobs) != 1:
         raise SystemExit("expected one com.apple.cameracaptured job")
     jobs[0]["StandardErrorPath"] = jobs[0]["StandardOutPath"] = "/private/var/tmp/cameracaptured.err"
-    # Core Image without Metal there: CMCapture's start-up prewarm makes CIKernels from its metallib, and Core Image's reflection of those
-    # functions needs Metal's own function metadata (-[_MTLFunctionInternal arguments]), which the Adreno plugin's functions lack; the
-    # mismatch traps in CIKernelReflection::consolidate (SIGTRAP every ~20 s, houji root517).
-    jobs[0].setdefault("EnvironmentVariables", {})["CI_ENABLE_METAL_GPU"] = "0"
     cache.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_BINARY))
     cache_report.update(runtime.sign_launchd_cache(cache))
     files = [p for p in out.rglob("*") if p.is_file() and p.name != "report.json" and "work" not in p.parts]
