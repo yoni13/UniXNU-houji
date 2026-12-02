@@ -46,11 +46,23 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   supplicant (it logs no WPA state): the receive data path is the gap, not the password.
   **Corrected 2026-12-02:** it was the password (console keys arrived late or not at all while the keyboard dock rebuilt in a loop).
   With `afq=1 kvb=1` a join from Settings completes: handshake, DHCP, traffic, Settings shows it joined (root466-470,
-  wifi-join-ios27.md). Not yet: joining again after a restart, Safari page content (black).
+  wifi-join-ios27.md). Later the same day: Safari pages draw (`srgb`), the network and its password survive a restart once Data
+  persists (one `data-reset=1` boot per seed) and one tap rejoins; automatic rejoin is still open (wifi-join-ios27.md).
 - Console `type TEXT` (`sheng-hid-keyboard.patch` on ShengHidInput, the key queue in `HidInputProbe.cpp`): NativeHidInput sends the
   text as boot keyboard reports (report 1), one key every 25 ms tick. iOS then treats the device as a hardware keyboard (no on-screen
   keyboard). In root239 a 10-character burst arrived as 7 characters; one character per command (each waits for the next tick)
   arrives whole.
+
+## Cameras (console `camera probe [N]`, on request only)
+
+- `package/HoujiCamera.cpp`, the iOS 16/18 port's probe ported: Titan top GDSC, BOB2, per camera vio/vana/vdig through RPMh active
+  TCS 2 (Wi-Fi, touch and CPU DVFS use 0, the ADSP 1), MCLK from camcc at 19.2 MHz, reset released, then a bit-banged I2C scan and
+  the chip ID registers; each camera is powered down again after its scan. Read only.
+- root497 (2026-12-02), all four answer as on iOS 18: cell 0 wide 0x10/0x21 OmniVision `56 50 46` (EEPROM-like 0x51, 0x59);
+  cell 1 front 0x10/0x21 OV32B `56 32 42` (0x51, 0x59); cell 2 ultra-wide 0x3d S5KJN1 `38 e1` (0x50); cell 3 tele 0x2d S5KJN1
+  `38 e1` (0x54).
+- Not yet: streaming (sensor mode tables, CSIPHY, CSID, IFE write-master into SMMU-mapped memory) and any path into iOS (Apple's
+  camera kext is for Apple's ISP; a CoreMediaIO extension or a capture source of our own would have to feed AVFoundation).
 
 ## Boot images
 
