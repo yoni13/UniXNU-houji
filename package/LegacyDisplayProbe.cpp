@@ -670,8 +670,23 @@ static void houjiDisplayNode() {
     IOLog("HOUJI AOD: /arm-io/disp0 %s,%s%s\n",made?"made":"found",aod==1?" always-on-time always-on-device":"",apt==1?" supports-apt":"");
     node->release();armio->release();
 }
+// houji srgb=1 (opt-in; iOS 18 houji_srgb, fork fe50a5b): report an sRGB display (/product artwork-display-gamut, P3 in board.toml)
+// before launchd, so MobileGestalt's HasExtendedColorDisplay is false and WebKit draws its layers in 8-bit BGRA surfaces instead of
+// the two-plane RGB10A8 ones the Metal translator only shadows (Safari's page area stayed black). MobileGestalt caches its answers,
+// so a data-reset boot needs the argument too.
+static void houjiSrgbProduct() {
+    unsigned srgb=0;PE_parse_boot_argn("srgb",&srgb,sizeof srgb);
+    if(srgb!=1)return;
+    IORegistryEntry *product=IORegistryEntry::fromPath("/product",gIODTPlane);
+    if(!product){IOLog("HOUJI SRGB: no /product\n");return;}
+    static const char gamut[]="sRGB";
+    if(OSData *v=OSData::withBytes(gamut,sizeof gamut)){product->setProperty("artwork-display-gamut",v);v->release();}
+    IOLog("HOUJI SRGB: /product artwork-display-gamut set to sRGB\n");
+    product->release();
+}
 void native_legacy_display_late_probe(void) {
     houjiDisplayNode();
+    houjiSrgbProduct();
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     // First: AppleImage4's start already waits for an IOAESAccelerator, holding its expert lock (SoftwareAesProbe.cpp).
