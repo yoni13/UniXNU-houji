@@ -61,8 +61,17 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
 - root497 (2026-12-02), all four answer as on iOS 18: cell 0 wide 0x10/0x21 OmniVision `56 50 46` (EEPROM-like 0x51, 0x59);
   cell 1 front 0x10/0x21 OV32B `56 32 42` (0x51, 0x59); cell 2 ultra-wide 0x3d S5KJN1 `38 e1` (0x50); cell 3 tele 0x2d S5KJN1
   `38 e1` (0x54).
-- Not yet: streaming (sensor mode tables, CSIPHY, CSID, IFE write-master into SMMU-mapped memory) and any path into iOS (Apple's
-  camera kext is for Apple's ISP; a CoreMediaIO extension or a capture source of our own would have to feed AVFoundation).
+- **Tele sensor streams** (console `camera stream 2`, root500): the Linux S5KJN1 driver's start sequence and 4080x3072 mode
+  (`package/S5kjn1Tables.h`, GPL-2.0 data kept in its own file) with the colour-bar test pattern, MCLK at 24 MHz from camcc PLL2
+  (Rivian EVO, L 50 = 960 MHz; RCG source 3, divide 10, M/N 1/4; `pll2On()`). All 318 writes acknowledged; the frame counter
+  (0x0005) goes 255 before, then 2, 8, 23, 44 over 1.45 s: about 30 frames a second on the MIPI lanes. With the 19.2 MHz crystal
+  MCLK (`camera stream 0`: EXTCLK set to 19.2 MHz; `camera stream 1`: also the PLL multipliers scaled) the mode register reads
+  streaming but the counter stays 255 (root499): the sensor's PLL does not start. Nothing receives the lanes yet.
+- Next on the kernel side: CSIPHY 1 (the tele's `csiphy-sd-index`), CSID and an IFE (lite) RDI write master into memory mapped
+  through the camera SMMU stream. On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
+  (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
+  `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
+  on this image is, with `CMIOExtensionMachServiceName` in its Info.plist and `com.apple.private.cmio.extension.configuration`.
 
 ## Boot images
 
