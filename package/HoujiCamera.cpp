@@ -149,6 +149,26 @@ const Camera kCameras[4] = {
     {"tele", 113, 114, 103, 110, 125, 0x15054, 0x1506c, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoe1", 1104, false}},
 };
 volatile int32_t gOnly = -1;   // a console request for one cell
+volatile unsigned gStreamVariant;   // "camera stream N": 1 scales the S5KJN1 PLL multipliers for 19.2 MHz; 2 runs MCLK at 24 MHz
+
+// camcc PLL2 (Rivian EVO at camcc + 0x2000; camcc-sm8650.c cam_cc_pll2_config, clk-alpha-pll.c clk_rivian_evo_pll_configure and
+// alpha_pll_lucid_5lpe_enable): L 50 from the 19.2 MHz crystal, 960 MHz. The MCLK RCGs take its even output as source 3; 24 MHz is
+// that divided by 10 (CFG SRC_DIV 19) and by M/N 1/4 (camcc-sm8650.c ftbl_cam_cc_mclk0_clk_src). Returns whether it locked.
+bool pll2On() {
+    volatile uint32_t *pll = gCamcc.va + 0x2000 / 4;
+    if (pll[0] & (1u << 31)) return true;   // already locked
+    pll[0x1c / 4] = 0x10000030u; pll[0x20 / 4] = 0x80890263u; pll[0x24 / 4] = 0x00000217u;   // CONFIG_CTL, _U, _U1
+    pll[0x10 / 4] = 0x32u;                                                                // L
+    pll[0x14 / 4] = 0x1u; pll[0x18 / 4] = 0x0u;                                           // USER_CTL, _U
+    pll[0x04 / 4] = 0x0u;                                                                 // OPMODE standby
+    pll[0] = (pll[0] & ~1u) | (1u << 2) | (1u << 1); dsb();                               // RESET_N, BYPASSNL, outputs off
+    pll[0] |= 1u << 2; pll[0x04 / 4] = 0x1u; dsb();                                       // run
+    const bool locked = waitBits(&pll[0], 1u << 31, true, 2000);
+    if (locked) {pll[0x14 / 4] |= 0x7u; pll[0] |= 1u; dsb();}                            // PLL outputs, then the global output
+    IOLog("HOUJI CAMERA: PLL2 %s (mode %08x opmode %x l %x user %x)\n", locked ? "locked" : "NOT locked", (unsigned)pll[0],
+          (unsigned)pll[1], (unsigned)pll[0x10 / 4], (unsigned)pll[0x14 / 4]);
+    return locked;
+}
 volatile bool gStreamRequest;   // "camera stream": stage 2a on the tele camera
 
 struct Powered {unsigned pins[5]; uint32_t saved[5]; uint32_t found; bool running;};
@@ -171,7 +191,12 @@ Powered powerUp(Rpmh &rpmh, unsigned cell) {
     IOSleep(5);
     // MCLK: RCG from the crystal, divider 1 (CFG source 0, SRC_DIV 2 * 1 - 1), update, then the branch; then the pin to the clock
     volatile uint32_t *rcg = gCamcc.va + c.rcg / 4, *cbcr = gCamcc.va + c.cbcr / 4;
-    rcg[1] = 1u; dsb();
+    if (gStreamVariant == 2 && pll2On()) {
+        rcg[2] = 1u; rcg[3] = 0xfcu; rcg[4] = 0xfbu;            // M 1, N ~(4 - 1), D ~4 (8-bit fields)
+        rcg[1] = (3u << 8) | 19u | (2u << 12); dsb();          // PLL2 even, divide by 10, dual edge (M/N)
+    } else {
+        rcg[1] = 1u; dsb();
+    }
     rcg[0] |= 1u; dsb();
     waitBits(&rcg[0], 1u, false, 2000);
     *cbcr |= 1u; dsb();
@@ -228,7 +253,6 @@ unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
 // afterwards. Nothing receives the lanes yet (no CSIPHY), so no memory is written.
 constexpr unsigned kTeleCell = 3; constexpr uint8_t kTeleAddr = 0x2d;
 volatile int32_t gStreamResult[6];   // [0] stage, [1] failed writes, [2..5] frame counter samples
-volatile unsigned gStreamVariant;   // "camera stream N": 1 scales the PLL multipliers by 24/19.2 so the PLL outputs are the table's
 void streamTele(Rpmh &rpmh) {
     volatile int32_t *r = gStreamResult;
     for (unsigned i = 0; i < 6; ++i) r[i] = 0;
@@ -243,8 +267,8 @@ void streamTele(Rpmh &rpmh) {
     IOSleep(11);
     for (const S5kjn1Reg &x : kS5kjn1Init) w(x.reg, x.value);
     for (const S5kjn1Reg &x : kS5kjn1Mode4080x3072) w(x.reg, x.value);
-    w(0x0136, 0x1333);   // EXTCLK 19.2 MHz (8.8 fixed point)
     const unsigned variant = gStreamVariant;
+    if (variant != 2) w(0x0136, 0x1333);   // EXTCLK 19.2 MHz (8.8 fixed point); variant 2 keeps the table's 24 MHz
     if (variant == 1) {w(0x0306, 0x00af); w(0x0310, 0x00b6);}   // VT 140 -> 175, OP 146 -> 182: 840 and 873.6 MHz as with 24 MHz
     const int before = read16(kTeleAddr, 0x0005);
     w(0x0600, 0x0002);   // colour bars
