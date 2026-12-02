@@ -113,6 +113,24 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   from the metallib's public metadata); AdrenoMetal's NBFunction lacks both and its missing-selector fallback answers nil.
   Seed leanlc67 sets `CI_ENABLE_METAL_GPU=0` in cameracaptured's environment (Core Image reads it with getenv) as a first
   workaround; the real fix is the two selectors in the plugin. Not verified yet: the board's USB connector dropped root518.
+- root518/519: with `CI_ENABLE_METAL_GPU=0` cameracaptured aborts instead (`Assertion failed: (self.coreImageLibrary), function
+  -[UniLibrary initWithDevice:metalOnly:]`), so the variable is gone again. `scripts/adrenometal-zzzzzzzzzz-ci-reflection.patch`
+  (gpu53/gpu54) gives NBFunction `-arguments` and `-returnType` from Metal's own function of the same library data (the base
+  `_MTLDevice`'s `newLibraryWithData:error:`, whose library builder only parses the metallib); with `NMB_LOG_STDERR=1` it reports each
+  answer and every selector the plugin lacks on stderr. houjicamtest (root523) shows NBFunction now answers as Metal does for
+  Core Image's own kernels (ci_filters `_radialGradient`: 4 arguments, float4).
+- The trap remains (root520-526): the function is `_pf_highKey` of `/System/Library/CoreImage/PortraitFilters.cifilter/
+  portrait_filters.metallib`, a visible (stitchable) Core Image kernel, prewarmed by `+[BWCoreImageFilterRenderer
+  prewarmPortraitFilterVersion:semanticStyleFilters:]` from `PrewarmThreadSafeSBPs`, gated on the MobileGestalt answer
+  `DeviceSupportsPortraitLightEffectFilters`. Metal answers a visible function's `-arguments` only through the GPU vendor's compiler
+  backend (`-[MTLCompiler reflectionWithFunction:...]`, a reflection-only function compile; `-[_MTLDevice compiler]` is nil here):
+  Metal's own function object and the plugin's both answer 0 arguments (root529), and the metallib's per-function reflection buffer
+  (RBUF, an `AIRR` flatbuffer) holds only the name. Without effect: `CI_USE_MTL_DAG_FOR_CIKL_SRC=0`,
+  `CI_SKIP_PREWARMING_SDOF_RENDERING=1`. The parameters are in the kernel's AIR metadata (`!air.ci`), which metal2vulkan-air already
+  decodes (`AirAbi::core_image_kernels`: role, type name and name per parameter); the bridge does not expose it yet.
+- A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
+  JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
+  `com.apple.private.memorystatus`).
 
 ## Boot images
 
