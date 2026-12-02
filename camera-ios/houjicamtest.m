@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // houjicamtest: the AVFoundation side of the houji camera check. Lists the capture devices iOS offers (built-in and external),
-// opens the one named "Houji Camera" (houjicamd's CoreMediaIO extension device) in an AVCaptureSession with a video data output,
-// and logs how many frames arrive, their size and format, and the luma at a few points, for 20 s. Log:
-// /private/var/tmp/houjicamtest.log.
+// opens the one named "Houji Camera" (houjicamd's CoreMediaIO extension device), or else the first one, in an AVCaptureSession
+// with a video data output, and logs how many frames arrive, their size and format, and the luma at a few points, for 20 s.
+// Log: /private/var/tmp/houjicamtest.log.
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
 #include <stdarg.h>
@@ -43,20 +43,37 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         logf_("houjicamtest starting (pid %d), camera authorization %ld", getpid(),
               (long)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo]);
-        NSArray *types = @[AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeBuiltInWideAngleCamera];
+        NSArray *types = @[AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeBuiltInUltraWideCamera,
+                           AVCaptureDeviceTypeBuiltInTelephotoCamera, AVCaptureDeviceTypeBuiltInDualCamera,
+                           AVCaptureDeviceTypeBuiltInDualWideCamera, AVCaptureDeviceTypeBuiltInTripleCamera,
+                           AVCaptureDeviceTypeContinuityCamera];
         AVCaptureDevice *chosen = nil;
         for (int attempt = 0; attempt < 20 && !chosen; ++attempt) {
+            // houjicamd's device ID; AVFoundation names a CoreMediaIO extension device by it.
+            for (NSString *uid in @[@"6B6F7568-6A69-4361-6D65-726154656C65", @"6b6f7568-6a69-4361-6d65-726154656c65"]) {
+                AVCaptureDevice *d = [AVCaptureDevice deviceWithUniqueID:uid];
+                logf_("attempt %d: deviceWithUniqueID %s -> %s (type %s)", attempt, uid.UTF8String, d ? d.localizedName.UTF8String : "nil",
+                      d ? d.deviceType.UTF8String : "-");
+                if (d && !chosen) chosen = d;
+            }
+            if (chosen) break;
             AVCaptureDeviceDiscoverySession *discovery =
                 [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo
                                                                         position:AVCaptureDevicePositionUnspecified];
             logf_("attempt %d: %lu devices", attempt, (unsigned long)discovery.devices.count);
             for (AVCaptureDevice *d in discovery.devices) {
-                logf_("  device %s (%s) type %s", d.localizedName.UTF8String, d.uniqueID.UTF8String, d.deviceType.UTF8String);
+                logf_("  device %s (%s) type %s, model %s, manufacturer %s, position %ld, %lu formats", d.localizedName.UTF8String,
+                      d.uniqueID.UTF8String, d.deviceType.UTF8String, d.modelID.UTF8String, d.manufacturer.UTF8String, (long)d.position,
+                      (unsigned long)d.formats.count);
                 if ([d.localizedName isEqualToString:@"Houji Camera"]) chosen = d;
             }
+            // With no ISP cameras, cameracaptured publishes houjicamd's device as the default built-in one ("Back Camera").
+            if (!chosen) chosen = discovery.devices.firstObject;
             if (!chosen) [NSThread sleepForTimeInterval:3];
         }
-        if (!chosen) { logf_("no Houji Camera device"); return 1; }
+        if (!chosen) { logf_("no capture device"); return 1; }
+        logf_("using %s (%s)", chosen.localizedName.UTF8String, chosen.uniqueID.UTF8String);
+        for (AVCaptureDeviceFormat *f in chosen.formats) logf_("  format %s", f.description.UTF8String);
         NSError *error = nil;
         AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:chosen error:&error];
         if (!input) { logf_("input failed: %s", error.description.UTF8String); return 1; }

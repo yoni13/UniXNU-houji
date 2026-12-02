@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and sign the camera userspace (houjicamd, houjicamtest) and a launchd cache with their jobs.
+"""Build and sign the camera userspace (houjicamd, houjicamtest, houjilog) and a launchd cache with their jobs.
 
 Run this on macOS with Xcode. The iPhoneOS SDK ships CoreMediaIO without headers (the .tbd exports the CMIOExtension classes), so
 the macOS SDK's CMIOExtension headers are copied with their API_UNAVAILABLE(ios, ...) markers removed. Outputs are local
@@ -19,6 +19,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = "org.unixnu.houjicam"
 TEST_LABEL = "org.unixnu.houjicamtest"
+LOG_LABEL = "org.unixnu.houjilog"
 XCODE = "/Applications/Xcode_26.6.app/Contents/Developer"
 
 
@@ -90,6 +91,10 @@ def main():
         "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
     daemon_hash = build(camera / "houjicamd.m", out / "bin/unixnu-houjicamd", include, info, daemon_ent, LABEL)
     test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, None, test_ent, TEST_LABEL)
+    log_ent = out / "work/houjilog.entitlements"
+    log_ent.write_bytes(plistlib.dumps({
+        "com.apple.private.logging.stream": True, "com.apple.private.security.no-container": True}))
+    log_hash = build(camera / "houjilog.m", out / "bin/unixnu-houjilog", include, None, log_ent, LOG_LABEL)
     (out / f"daemons/{LABEL}.plist").write_bytes(plistlib.dumps({
         "Label": LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamd"], "MachServices": {LABEL: True},
         "LaunchEvents": {"com.apple.cmio.registerassistantservice.system-extensions.matching": {
@@ -97,7 +102,11 @@ def main():
         "UserName": "mobile", "POSIXSpawnType": "Interactive"}))
     (out / f"daemons/{TEST_LABEL}.plist").write_bytes(plistlib.dumps({
         "Label": TEST_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamtest"], "RunAtLoad": True,
-        "StartInterval": 600, "UserName": "mobile", "POSIXSpawnType": "Interactive"}))
+        "StartInterval": 600, "UserName": "mobile", "POSIXSpawnType": "Interactive",
+        "StandardErrorPath": "/private/var/tmp/houjicamtest.err"}))
+    (out / f"daemons/{LOG_LABEL}.plist").write_bytes(plistlib.dumps({
+        "Label": LOG_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjilog"], "RunAtLoad": True,
+        "ProcessType": "Interactive", "Nice": -10, "StandardErrorPath": "/private/var/tmp/houjilog.err"}))
     builder = ROOT.parent / "UniXNU/scripts/build-boot-runtime.py"
     spec = importlib.util.spec_from_file_location("boot_runtime", builder)
     runtime = importlib.util.module_from_spec(spec)
@@ -110,14 +119,18 @@ def main():
     if len(jobs) != 1:
         raise SystemExit("expected one com.apple.cameracaptured job")
     jobs[0]["StandardErrorPath"] = jobs[0]["StandardOutPath"] = "/private/var/tmp/cameracaptured.err"
+    # Core Image without Metal there: CMCapture's start-up prewarm makes CIKernels from its metallib, and Core Image's reflection of those
+    # functions needs Metal's own function metadata (-[_MTLFunctionInternal arguments]), which the Adreno plugin's functions lack; the
+    # mismatch traps in CIKernelReflection::consolidate (SIGTRAP every ~20 s, houji root517).
+    jobs[0].setdefault("EnvironmentVariables", {})["CI_ENABLE_METAL_GPU"] = "0"
     cache.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_BINARY))
     cache_report.update(runtime.sign_launchd_cache(cache))
     files = [p for p in out.rglob("*") if p.is_file() and p.name != "report.json" and "work" not in p.parts]
-    report = {"daemon_cdhash": daemon_hash, "test_cdhash": test_hash, "launchd_cache_cdhash": cache_report["cdhash"],
+    report = {"daemon_cdhash": daemon_hash, "test_cdhash": test_hash, "log_cdhash": log_hash, "launchd_cache_cdhash": cache_report["cdhash"],
               "cache": cache_report, "bytes": {str(p.relative_to(out)): p.stat().st_size for p in files},
               "sha256": {str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"camera userspace: trust={daemon_hash},{test_hash},{cache_report['cdhash']}")
+    print(f"camera userspace: trust={daemon_hash},{test_hash},{log_hash},{cache_report['cdhash']}")
 
 
 if __name__ == "__main__":
