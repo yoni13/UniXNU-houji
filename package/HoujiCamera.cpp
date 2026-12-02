@@ -228,6 +228,7 @@ unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
 // afterwards. Nothing receives the lanes yet (no CSIPHY), so no memory is written.
 constexpr unsigned kTeleCell = 3; constexpr uint8_t kTeleAddr = 0x2d;
 volatile int32_t gStreamResult[6];   // [0] stage, [1] failed writes, [2..5] frame counter samples
+volatile unsigned gStreamVariant;   // "camera stream N": 1 scales the PLL multipliers by 24/19.2 so the PLL outputs are the table's
 void streamTele(Rpmh &rpmh) {
     volatile int32_t *r = gStreamResult;
     for (unsigned i = 0; i < 6; ++i) r[i] = 0;
@@ -243,6 +244,9 @@ void streamTele(Rpmh &rpmh) {
     for (const S5kjn1Reg &x : kS5kjn1Init) w(x.reg, x.value);
     for (const S5kjn1Reg &x : kS5kjn1Mode4080x3072) w(x.reg, x.value);
     w(0x0136, 0x1333);   // EXTCLK 19.2 MHz (8.8 fixed point)
+    const unsigned variant = gStreamVariant;
+    if (variant == 1) {w(0x0306, 0x00af); w(0x0310, 0x00b6);}   // VT 140 -> 175, OP 146 -> 182: 840 and 873.6 MHz as with 24 MHz
+    const int before = read16(kTeleAddr, 0x0005);
     w(0x0600, 0x0002);   // colour bars
     r[0] = 2; r[1] = (int32_t)failed;
     w(0x0100, 0x01, 1);
@@ -250,9 +254,9 @@ void streamTele(Rpmh &rpmh) {
     static const unsigned waits[4] = {50, 200, 500, 700};
     for (unsigned i = 0; i < 4; ++i) {IOSleep(waits[i]); r[2 + i] = read16(kTeleAddr, 0x0005);}
     const int mode = read16(kTeleAddr, 0x0100), clk0 = read16(kTeleAddr, 0x0136), clk1 = read16(kTeleAddr, 0x0137);
-    IOLog("HOUJI CAMERA STREAM: tele id %02x%02x, %u of %u writes not acknowledged, mode reg %02x, extclk %02x%02x, frame counter %d %d %d %d\n",
-          id0 & 0xff, id1 & 0xff, failed, (unsigned)(sizeof kS5kjn1Init / sizeof *kS5kjn1Init + sizeof kS5kjn1Mode4080x3072 / sizeof *kS5kjn1Mode4080x3072 + 10),
-          mode & 0xff, clk0 & 0xff, clk1 & 0xff, (int)r[2], (int)r[3], (int)r[4], (int)r[5]);
+    IOLog("HOUJI CAMERA STREAM: variant %u, tele id %02x%02x, %u of %u writes not acknowledged, mode reg %02x, extclk %02x%02x, frame counter before %d, after %d %d %d %d\n",
+          variant, id0 & 0xff, id1 & 0xff, failed, (unsigned)(sizeof kS5kjn1Init / sizeof *kS5kjn1Init + sizeof kS5kjn1Mode4080x3072 / sizeof *kS5kjn1Mode4080x3072 + 10),
+          mode & 0xff, clk0 & 0xff, clk1 & 0xff, before, (int)r[2], (int)r[3], (int)r[4], (int)r[5]);
     w(0x0100, 0x00, 1);
     IOSleep(50);
     powerDown(rpmh, kTeleCell, pw);
@@ -315,6 +319,7 @@ extern "C" void houji_camera_command(const char *what) {
     if (strncmp(what, "probe", 5) && !stream) {houji_camera_report(); return;}
     if (native_camera_stats[0] > 0 && native_camera_stats[0] != 7) {IOLog("HOUJI CAMERA: busy (stage %d)\n", native_camera_stats[0]); return;}
     gStreamRequest = stream;
+    gStreamVariant = (stream && what[6] == ' ' && what[7] >= '0' && what[7] <= '9') ? (unsigned)(what[7] - '0') : 0;
     gOnly = (!stream && what[5] == ' ' && what[6] >= '0' && what[6] <= '3') ? what[6] - '0' : -1;
     if (!native_camera_stats[0]) native_camera_stats[0] = 7;
     thread_t t = nullptr;
