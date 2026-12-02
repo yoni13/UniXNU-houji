@@ -493,13 +493,15 @@ static void stackshot_process(const char *name)
 }
 extern void sweet_hid_key(int, int);
 extern void IOSleep(unsigned int milliseconds);
+static unsigned key_hold_ms=500;
 static void key_thread(void *arg,wait_result_t result __unused)
 {
     const int key=*(const int *)arg;
+    const unsigned hold=key_hold_ms;
     sweet_hid_key(key,1);
-    IOSleep(500);   /* 150 ms woke the display once in eight presses (fps85, fps85c); a person holds for 200-500 ms */
+    IOSleep(hold);   /* 500 by default: 150 ms woke the display once in eight presses (fps85, fps85c); a person holds for 200-500 ms */
     sweet_hid_key(key,0);
-    printf("HOUJI KEY: %s pressed 500 ms\n",key==0?"power":key==1?"volume-up":"volume-down");
+    printf("HOUJI KEY: %s pressed %u ms\n",key==0?"power":key==1?"volume-up":"volume-down",hold);
     thread_terminate(current_thread());
 }
 static void readfile_thread(void *arg __unused,wait_result_t result __unused)
@@ -2281,7 +2283,10 @@ static void command_line(void)
     else if (!strcmp(u.command,"buttons")) { extern void houji_buttons_report(void); houji_buttons_report(); }
     else if (!strcmp(u.command,"pon")) { extern void houji_pon_report(void); houji_pon_report(); }
     else if (!strcmp(u.command,"touch")) { houji_touch_report(); houji_touch_driver_report(); }
-    else if (!strcmp(u.command,"key power") || !strcmp(u.command,"key up") || !strcmp(u.command,"key down")) {
+    else if (!strncmp(u.command,"key power",9) || !strncmp(u.command,"key up",6) || !strncmp(u.command,"key down",8)) {
+        /* An optional hold time: "key power 150" (20-3000 ms, default 500); the side button's long press is Siri's, not the lock. */
+        {const char *n=u.command+4;while(*n && *n!=' ')n++;unsigned ms=0;while(*n==' ')n++;while(*n>='0'&&*n<='9')ms=ms*10+(unsigned)(*n++-'0');
+         key_hold_ms=(ms>=20 && ms<=3000)?ms:500;}
         /* In a thread that sleeps while the key is held: the buttons sink only records a mask that the HID side reads later, so a press
            busy-waited inside the console (the old delay(120000)) was released before anyone saw it (fps84b: three presses, no wake). */
         static int key_index;thread_t t;

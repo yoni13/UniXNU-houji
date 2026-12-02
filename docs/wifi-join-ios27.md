@@ -48,23 +48,39 @@ Network: a WPA2 access point on 5580 MHz (-37 dBm) and 2.4 GHz; password entered
     `aks-sls=3` (root469) and `dpn=1` (`patches/xnu/houji-dp-ignore.patch`, data-protection classes ignored on this volume, which
     APFS refused for class A/B opens: "rejecting class open (class 2)" right after a join; root470/471: 0 such lines) did not change
     it. Join again from Settings after each boot.
-  - Safari (root466/467): it reaches the network (address bar shows https://www.google.com/?client=safari, the Networking process
-    loads it), but the page area stays black. WebContent, GPU and Networking processes are idle on their run loops; the render
-    server notes (`m2v-count=1`, console `notes`) show no texture made from a web content surface. Not diagnosed.
+    Data persists (`native-data=userdata`), but after a restart without a reset (root475, root481) `com.apple.wifi.plist` has an
+    empty "List of known networks", and `/Library/Preferences/com.apple.wifi.known-networks.plist` (CoreWiFi's store, preferences
+    domain `com.apple.wifi.known-networks`) is never made. The keychain works: AppleKeyStore wrap and unwrap (selectors 10, 11, the
+    iOS 18 fix of fork 4396ebf, in AppleKeyStoreState) answer without errors, and `keychain-2.db` keeps 34 generic passwords
+    (root480), none for Wi-Fi. The iOS 18 port never had a rejoin either (fork `docs/peripherals.md`: "the network password is not
+    kept across reboots (keychain)").
+    root481 (after root480's join): the known network is gone from `com.apple.wifi.plist` and `/Library/Preferences/
+    com.apple.wifi.known-networks.plist` (CoreWiFi's known-network store) was never created. The keychain fix of the iOS 18 port
+    (AKS selectors 10/11) is present here (`AppleKeyStoreState`, calls answered without errors); the iOS 18 port did not keep the
+    password across restarts either (fork `docs/peripherals.md`).
+  - Safari (root466/467): it reaches the network but the page area stays black. **Fixed with `srgb=1`** (root480, 2026-12-02):
+    the iOS 18 fix (fork `fe50a5b`, `houji_srgb`) ported to `LegacyDisplayProbe.cpp`. board.toml reports a P3 display
+    (`/product artwork-display-gamut`), so WebKit draws its layers in two-plane RGB10A8 surfaces the Metal translator only shadows;
+    `srgb=1` sets the property to `sRGB` before launchd and WebKit uses 8-bit BGRA. Needs a data-reset boot with it (MobileGestalt
+    cache; root479). Verified: google.com rendered (logo, search box, links) after a Settings join. Colors are then managed as sRGB.
   - Online, assetsubscriptiond, modelcatalogd, mobileassetd, mediaplaybackd and videocodecd take tens of percent of a core for
     minutes (asset downloads; not followed up).
 - Boot line used: `t-wifi-hold.sh` (Wi-Fi, reference GPU line, no `tt/hs/gp/tp`) with `afq=1 kvb=1` (985-991 bytes with `dpn=1`/`aod=1`).
 
 ## Display and buttons (same boots)
 
-- **Always-On Display:** MobileGestalt answers DeviceSupportsAlwaysOnTime / DeviceSupportsAlwaysOnDisplay / ...Flipbook from
-  `IODeviceTree:/arm-io/disp0` properties `always-on-time`, `always-on-device`, `always-on-device-flipbook` (libMobileGestalt,
-  24B156). `aod=1` (LegacyDisplayProbe.cpp) makes that node with the first two before launchd (root462: "HOUJI AOD: /arm-io/disp0
-  made"); after a data reset with it (root462, MobileGestalt's cache rebuilt) Display & Brightness still shows only Brightness and
-  Auto-Lock (no True Tone, Night Shift, Always On): the page lacks the brightness system's rows as a whole. Not working.
-- **1-120 Hz / Limit Frame Rate:** Accessibility > Motion has no Limit Frame Rate row; none of the MobileGestalt keys tried
-  (DeviceSupportsProMotion, ...120Hz..., ...VariableRefreshRate...) exists in 24B156. The display publishes a fixed 120 Hz
-  (`vsync=120`); the panel is driven by the firmware's mode. Not working.
+- **Always-On Display:** MobileGestalt answers DeviceSupportsAlwaysOnTime / DeviceSupportsAlwaysOnDisplay from
+  `IODeviceTree:/arm-io/disp0` properties `always-on-time`, `always-on-device` (libMobileGestalt, 24B156). `aod=1`
+  (LegacyDisplayProbe.cpp) makes that node before launchd, named globally and with a `name` property like a firmware node
+  (root462: the DT-plane name alone left the row hidden). After a data reset with it (root476) Display & Brightness shows an
+  "Always On Display" row. The panel has no always-on mode driven by this port: the setting exists, the low-power display does not.
+- **1-120 Hz / Limit Frame Rate:** `apt=1` adds `supports-apt` to disp0 (MobileGestalt SupportsPerseus, the adaptive refresh panel);
+  Accessibility > Motion then has the "Limit Frame Rate" switch (root477, root480). Turning it on (root480) left home screen swipes
+  at an 8 ms median swap interval (120 Hz), the same as off: the limit is not applied. `vrr=1` (`scripts/unixnu-gop-vrr.patch`)
+  publishes a 1 s longest frame interval in `getRefreshAttributes`; no change in swap timing measured. The panel runs the boot
+  firmware's fixed mode; no LTPO or refresh-rate control of the panel exists in this port.
 - **Power key:** presses reach NativeHidInput (console `key power`, report 2 Consumer Power, results 0) but SpringBoard does not
-  lock and backboardd asks the framebuffer for no power change. `hidb=1` (a separate Built-In Consumer Control device for the keys,
-  `scripts/sheng-hid-buttons.patch`, root463) does not change it. Home (Menu) works; volume not verified on screen.
+  lock and backboardd asks the framebuffer for no power change. `hidb=1` (a separate Built-In, Authenticated Consumer Control
+  device for the keys, `scripts/sheng-hid-buttons.patch`, root463/472) and a Data seed without `SBDontLockEver`
+  (leanlc53, root480) do not change it. In iOS 18 the key locked through the same Consumer Power usage (fork SweetHID.cpp) with
+  SpringBoard's no-lock preferences removed. Home (Menu) works; volume up shows no HUD (root480). Console `key power N` holds N ms.
