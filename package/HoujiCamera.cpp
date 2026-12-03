@@ -3,7 +3,7 @@
 // iOS 27: ported unchanged in function from the iOS 16/18 port (fork kernel/overlay/iokit/Kernel/houji-camera/HoujiCamera.cpp, verified
 // there: all four sensors answered with their chip IDs). Runs only on request, from the USB console: "camera probe" (all cells),
 // "camera probe N" (cell N only); "camera stream": stage 2a, the tele sensor streaming its test pattern (frame counter read back);
-// "camera state" prints the last result.
+// "camera capture": stage 3, those frames received into memory; "camera state" prints the last result.
 // Facts from the handset's stock dtbo (fragments 67-70, qcom,cam-sensorN): the front sensor (cell 1) and its EEPROM sit on QUP2 SE1's
 // I2C (SDA GPIO 4, SCL GPIO 5); the rear ones on CCI: CCI0 master 0 (GPIO 113/114) tele, CCI0 master 1 (115/116) wide, CCI1 master 0
 // (117/118, fragment@69's cci_i2c_*2 pins) ultra-wide. Each
@@ -14,6 +14,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 // [3] devices answering, [4..7] the first addresses (cell << 8 | address), [8] Titan top GDSC (high bits of GDSCR; bit 0: power-up
 // complete), [9] cells with a device
 extern "C" {volatile int32_t native_camera_stats[10];}
+extern "C" const char *houji_smmu_route_stream(uint16_t stream, uint64_t dma, uint64_t bytes, uint32_t report[3]);
 
 namespace {
 volatile int32_t *const cs = native_camera_stats;
@@ -253,14 +255,10 @@ unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
 // afterwards. Nothing receives the lanes yet (no CSIPHY), so no memory is written.
 constexpr unsigned kTeleCell = 3; constexpr uint8_t kTeleAddr = 0x2d;
 volatile int32_t gStreamResult[6];   // [0] stage, [1] failed writes, [2..5] frame counter samples
-void streamTele(Rpmh &rpmh) {
-    volatile int32_t *r = gStreamResult;
-    for (unsigned i = 0; i < 6; ++i) r[i] = 0;
-    const Powered pw = powerUp(rpmh, kTeleCell);
-    r[0] = 1;
-    unsigned failed = 0;
-    auto w = [&](uint16_t reg, uint16_t value, unsigned bytes = 2) {if (!write16(kTeleAddr, reg, value, bytes)) ++failed;};
-    const int id0 = read16(kTeleAddr, 0x0000), id1 = read16(kTeleAddr, 0x0001);
+// The S5KJN1 start sequence up to (not including) streaming on: version and page writes, init_array_setting, the 4080x3072 mode, the
+// EXTCLK of the variant, then the colour-bar test pattern. Writes not acknowledged are counted in failed.
+void sensorProgram(unsigned &failed) {
+    auto w = [&](uint16_t reg, uint16_t value) {if (!write16(kTeleAddr, reg, value)) ++failed;};
     w(0x6028, 0x4000); w(0x0000, 0x0003); w(0x0000, 0x38e1); w(0x001e, 0x0007); w(0x6028, 0x4000); w(0x6010, 0x0001);
     IOSleep(6);
     w(0x6226, 0x0001);
@@ -270,8 +268,19 @@ void streamTele(Rpmh &rpmh) {
     const unsigned variant = gStreamVariant;
     if (variant != 2) w(0x0136, 0x1333);   // EXTCLK 19.2 MHz (8.8 fixed point); variant 2 keeps the table's 24 MHz
     if (variant == 1) {w(0x0306, 0x00af); w(0x0310, 0x00b6);}   // VT 140 -> 175, OP 146 -> 182: 840 and 873.6 MHz as with 24 MHz
-    const int before = read16(kTeleAddr, 0x0005);
     w(0x0600, 0x0002);   // colour bars
+}
+void streamTele(Rpmh &rpmh) {
+    volatile int32_t *r = gStreamResult;
+    for (unsigned i = 0; i < 6; ++i) r[i] = 0;
+    const Powered pw = powerUp(rpmh, kTeleCell);
+    r[0] = 1;
+    unsigned failed = 0;
+    auto w = [&](uint16_t reg, uint16_t value, unsigned bytes = 2) {if (!write16(kTeleAddr, reg, value, bytes)) ++failed;};
+    const int id0 = read16(kTeleAddr, 0x0000), id1 = read16(kTeleAddr, 0x0001);
+    const int before = read16(kTeleAddr, 0x0005);
+    sensorProgram(failed);
+    const unsigned variant = gStreamVariant;
     r[0] = 2; r[1] = (int32_t)failed;
     w(0x0100, 0x01, 1);
     r[0] = 3;
@@ -286,6 +295,205 @@ void streamTele(Rpmh &rpmh) {
     powerDown(rpmh, kTeleCell, pw);
     r[0] = 4;
 }
+
+// Stage 3, "camera capture": the tele's colour bars received through CSIPHY 1, CSID lite 0 and VFE lite 0's RDI 0 write master into one
+// physically contiguous buffer, the camera's SMMU stream (0x800, sm8650-camss.yaml iommus) given a pass-through context for it. The
+// register values are the mainline camss driver's for SM8650 (camss.c csiphy/csid/vfe_res_sm8650, camss-csiphy-3ph-1-0.c
+// lane_regs_sm8650, camss-csid-gen3.c, camss-vfe-gen3.c; the CSID 880 offsets confirmed by the vendor's cam_ife_csid880.h) and camcc's
+// (camcc-sm8650.c). Every wait is bounded, nothing raises an interrupt, and the receive path is switched off again afterwards. Data rate:
+// the mode's 560.64 Mpixel/s (s5kjn1_freq_to_pixel_rate of its 700 MHz link) at 10 bits on 4 lanes is 1401.6 Mbit/s a lane, so the
+// settle count (csiphy_settle_cnt_calc, 400 MHz PHY timer) is (85000 + 6 * 714) / 2500 - 6 = 29.
+constexpr uint64_t kCsiphy1 = 0x0ace6000, kCsidLite0 = 0x0accb000, kVfeLite0 = 0x0accc000;
+constexpr uint16_t kCameraStream = 0x800;
+constexpr unsigned kSettleCount = 29, kWidth = 4080, kHeight = 3072;
+constexpr uint64_t kStride = (kWidth * 10 / 8 + 15) & ~15ull;   // 5104: MIPI RAW10 rows, 16-byte aligned as vfe_wm_start does
+constexpr uint64_t kCaptureBytes = 1ull << 24;
+Window gCsiphy1, gCsidLite0, gVfeLite0;
+volatile int32_t gCaptureResult[8];   // [0] stage, [1] CSID/PHY versions, [2] RX status, [3] buf done, [4..5] byte counters, [6] sum
+
+// camcc PLL0 (Lucid OLE at camcc + 0; cam_cc_pll0_config, clk_lucid_ole_pll_configure): L 0x3e and alpha 0x8000 on the crystal, 1200
+// MHz main, 600 even, 400 odd. The receive path's clocks all come from it.
+bool pll0On() {
+    volatile uint32_t *pll = gCamcc.va;
+    if ((pll[0x04 / 4] & 1u) && (pll[0] & 1u)) return true;
+    pll[0x20 / 4] = 0x20485699u; pll[0x24 / 4] = 0x00182261u; pll[0x28 / 4] = 0x82aa299cu;   // CONFIG_CTL, _U, _U1
+    pll[0x10 / 4] = 0x3eu | (0x44u << 16) | (0x44u << 24);                                // L with the calibration L fields
+    pll[0x14 / 4] = 0x8000u;                                                              // ALPHA
+    pll[0x18 / 4] = 0x8400u; pll[0x1c / 4] = 0x5u;                                        // USER_CTL, _U
+    pll[0x2c / 4] = 0x0u; pll[0x30 / 4] = 0x3u; pll[0x34 / 4] = 0x9000u; pll[0x38 / 4] = 0x34u;   // TEST_CTL, _U, _U1, _U2
+    pll[0] = (pll[0] & ~1u) | (1u << 2); dsb();                                          // output off, RESET_N
+    pll[0x04 / 4] = 0x1u; dsb();                                                          // run
+    const bool locked = waitBits(&pll[0x0c / 4], 1u << 31, true, 2000);
+    if (locked) {pll[0x18 / 4] |= 0x7u; pll[0] |= 1u; dsb();}
+    IOLog("HOUJI CAMERA: PLL0 %s (mode %08x status %08x l %08x)\n", locked ? "locked" : "NOT locked", (unsigned)pll[0],
+          (unsigned)pll[0x0c / 4], (unsigned)pll[0x10 / 4]);
+    return locked;
+}
+// RCG: CFG (source 10:8, half-integer divider 4:0) then the update bit; branch: enable, then the halt bit clearing.
+bool rcgSet(uint32_t cmd, uint32_t src, uint32_t div) {
+    volatile uint32_t *r = gCamcc.va + cmd / 4;
+    r[1] = (src << 8) | div; dsb();
+    r[0] |= 1u; dsb();
+    return waitBits(&r[0], 1u, false, 2000);
+}
+bool branchOn(uint32_t off) {volatile uint32_t *b = gCamcc.va + off / 4; *b |= 1u; dsb(); return waitBits(b, 1u << 31, false, 2000);}
+// camcc-sm8650.c ftbl_*: slow AHB 80 MHz (PLL0 even / 7.5), CAMNOC RT AXI 300 (even / 2), IFE lite and its CSID 400 (main / 3), CPHY RX
+// 400, CSI1 PHY timer 400; parent map 0 is the crystal, 1 PLL0 main, 2 PLL0 even.
+struct Rcg {uint32_t cmd, src, div;};
+const Rcg kCaptureRcgs[] = {{0x10034, 2, 14}, {0x1325c, 2, 3}, {0x13000, 1, 5}, {0x13028, 1, 5}, {0x1104c, 1, 5}, {0x15104, 1, 5}};
+// cpas_ahb, camnoc_axi_rt, cpas_ife_lite, ife_lite_ahb, ife_lite, ife_lite_csid, ife_lite_cphy_rx, csid_csiphy_rx, csiphy1,
+// csi1phytimer, qdss_debug_xo (camss.c's lite VFE, lite CSID and CSIPHY 1 clock lists)
+const uint32_t kCaptureBranches[] = {0x13220, 0x13274, 0x13024, 0x13050, 0x13018, 0x13040, 0x1304c, 0x15100, 0x15120, 0x1511c, 0x132b8};
+constexpr uint32_t kGccCameraHfAxi = 0x26010;   // halt check skipped (gcc-sm8650.c)
+
+// CSIPHY 1: the common block at + 0x1000 (CSIPHY_3PH_CMN_CSI_COMMON_CTRLn), lane_regs_sm8650 verbatim with the settle count in the
+// CSIPHY_SETTLE_CNT_LOWER_BYTE entries (type 2).
+volatile uint32_t &phyCtrl(unsigned n) {return gCsiphy1.va[(0x1000 + 4 * n) / 4];}
+struct PhyReg {uint16_t addr; uint8_t value, type;};
+const PhyReg kLaneRegs[] = {
+    {0x0e94, 0x00, 0}, {0x0ea0, 0x00, 0}, {0x0e90, 0x0f, 0}, {0x0e98, 0x08, 0}, {0x0e94, 0x07, 0}, {0x0e30, 0x00, 0}, {0x0e28, 0x04, 0},
+    {0x0e00, 0x80, 0}, {0x0e0c, 0xff, 0}, {0x0e38, 0x1f, 0}, {0x0e2c, 0x01, 0}, {0x0e34, 0x0f, 0}, {0x0e1c, 0x0a, 0}, {0x0e14, 0x60, 0},
+    {0x0e3c, 0xb8, 0}, {0x0e04, 0x0c, 0}, {0x0e20, 0x00, 0}, {0x0e08, 0x19, 2}, {0x0e10, 0x52, 0},
+    {0x0094, 0x00, 0}, {0x00a0, 0x00, 0}, {0x0090, 0x0f, 0}, {0x0098, 0x08, 0}, {0x0094, 0x07, 0}, {0x0030, 0x00, 0}, {0x0000, 0x8e, 0},
+    {0x0038, 0xfe, 0}, {0x002c, 0x01, 0}, {0x0034, 0x0f, 0}, {0x001c, 0x0a, 0}, {0x0014, 0x60, 0}, {0x003c, 0xb8, 0}, {0x0004, 0x0c, 0},
+    {0x0020, 0x00, 0}, {0x0008, 0x19, 2}, {0x0010, 0x52, 0},
+    {0x0494, 0x00, 0}, {0x04a0, 0x00, 0}, {0x0490, 0x0f, 0}, {0x0498, 0x08, 0}, {0x0494, 0x07, 0}, {0x0430, 0x00, 0}, {0x0400, 0x8e, 0},
+    {0x0438, 0xfe, 0}, {0x042c, 0x01, 0}, {0x0434, 0x0f, 0}, {0x041c, 0x0a, 0}, {0x0414, 0x60, 0}, {0x043c, 0xb8, 0}, {0x0404, 0x0c, 0},
+    {0x0420, 0x00, 0}, {0x0408, 0x19, 2}, {0x0410, 0x52, 0},
+    {0x0894, 0x00, 0}, {0x08a0, 0x00, 0}, {0x0890, 0x0f, 0}, {0x0898, 0x08, 0}, {0x0894, 0x07, 0}, {0x0830, 0x00, 0}, {0x0800, 0x8e, 0},
+    {0x0838, 0xfe, 0}, {0x082c, 0x01, 0}, {0x0834, 0x0f, 0}, {0x081c, 0x0a, 0}, {0x0814, 0x60, 0}, {0x083c, 0xb8, 0}, {0x0804, 0x0c, 0},
+    {0x0820, 0x00, 0}, {0x0808, 0x19, 2}, {0x0810, 0x52, 0},
+    {0x0c94, 0x00, 0}, {0x0ca0, 0x00, 0}, {0x0c90, 0x0f, 0}, {0x0c98, 0x08, 0}, {0x0c94, 0x07, 0}, {0x0c30, 0x00, 0}, {0x0c00, 0x8e, 0},
+    {0x0c38, 0xfe, 0}, {0x0c2c, 0x01, 0}, {0x0c34, 0x0f, 0}, {0x0c1c, 0x0a, 0}, {0x0c14, 0x60, 0}, {0x0c3c, 0xb8, 0}, {0x0c04, 0x0c, 0},
+    {0x0c20, 0x00, 0}, {0x0c08, 0x19, 2}, {0x0c10, 0x52, 0},
+};
+// csiphy_reset, then csiphy_lanes_enable for data lanes 0-3 and the clock lane (CTRL5 0x7f), COMMON_PWRDN_B, CTRL7 2, the lane table,
+// the IRQ masks (CTRL11-21) off.
+void csiphy1Up() {
+    phyCtrl(0) = 1u; dsb(); IODelay(5000); phyCtrl(0) = 0u; dsb();
+    phyCtrl(5) = 0x7fu; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
+    for (const PhyReg &r : kLaneRegs) {gCsiphy1.va[r.addr / 4] = r.type == 2 ? kSettleCount : r.value; dsb();}
+    for (unsigned n = 11; n < 22; ++n) phyCtrl(n) = 0u;
+    dsb();
+}
+void csiphy1Down() {phyCtrl(5) = 0u; phyCtrl(6) = 0u; dsb();}
+
+// CSID lite 0 (gen3, CSID 880): CSI2 RX CFG0 0x200 (4 lanes as 3, lane select 0x3210, PHY 1 + 1), CFG1 0x204 (ECC correction); RDI 0
+// CFG0 0x500 (timestamp, stobe select, payload-only decode 0xf, DT 0x2b RAW10, VC 0, enable bit 31), CTRL 0x504, CFG1 0x510 (MIPI
+// packing, pixel store, drop and crop enables), IRQ subsample 0x548/0x54c; RUP/AUP 0x18; RX status 0x9c, buffer done 0x8c (bit 1: lite
+// RDI 0), RDI 0 status 0xec (bit 23 RUP done), byte counters 0x520/0x524.
+volatile uint32_t &csid(uint32_t off) {return gCsidLite0.va[off / 4];}
+void csidConfigure() {
+    csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (0x2bu << 16); dsb();
+    csid(0x510) = (1u << 15) | (1u << 10) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8); dsb();
+    csid(0x54c) = 0u; csid(0x548) = 1u; csid(0x504) = 0u; dsb();
+    csid(0x500) |= 1u << 31; dsb();
+    csid(0x200) = 3u | (0x3210u << 4) | (2u << 20); csid(0x204) = 1u; dsb();
+}
+void csidStop() {csid(0x504) = 0u; csid(0x500) = 0u; csid(0x200) = 0u; dsb();}
+
+// VFE lite 0 bus: write master 0 (RDI 0) at bus base 0x200 + 0x200; IMAGE_ADDR and FRAME_INCR in 256-byte units (vfe_wm_start).
+volatile uint32_t &vfe(uint32_t off) {return gVfeLite0.va[off / 4];}
+constexpr uint32_t kWm0 = 0x400;
+bool vfeWmStart(uint64_t pa) {
+    vfe(0x208) = 0x7ffffffu; vfe(0x2dc) = 0u; dsb();                           // CGC override, test bus off
+    vfe(kWm0 + 0x08) = (uint32_t)((kStride * kHeight) >> 8);                   // FRAME_INCR
+    vfe(kWm0 + 0x0c) = 0xffffu; vfe(kWm0 + 0x14) = 0xffffu; vfe(kWm0 + 0x18) = 0u;   // IMAGE_CFG_0/2 defaults, packer: as received
+    vfe(kWm0 + 0x38) = 0u; vfe(kWm0 + 0x3c) = 1u; vfe(kWm0 + 0x30) = 0u; vfe(kWm0 + 0x34) = 1u;   // frame drop, IRQ subsample
+    vfe(kWm0 + 0x60) = 1u; vfe(kWm0 + 0x64) = 0xffffffffu;                      // MMU prefetch
+    vfe(kWm0 + 0x04) = (uint32_t)(pa >> 8); dsb();                             // IMAGE_ADDR
+    vfe(kWm0) = (1u << 0) | (1u << 16); dsb();                                 // enable, frame-based mode
+    return vfe(kWm0 + 0x04) == (uint32_t)(pa >> 8);
+}
+void cleanInvalidate(const void *va, uint64_t bytes) {
+    uint64_t ctr; __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const uintptr_t line = (uintptr_t)4 << ((ctr >> 16) & 15);
+    for (uintptr_t a = (uintptr_t)va & ~(line - 1); a < (uintptr_t)va + bytes; a += line) __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+void captureTele(Rpmh &rpmh) {
+    volatile int32_t *r = gCaptureResult;
+    for (unsigned i = 0; i < 8; ++i) r[i] = 0;
+    gStreamVariant = 2;   // 24 MHz MCLK: the mode table's EXTCLK and PLLs as written
+    const Powered pw = powerUp(rpmh, kTeleCell);
+    IOBufferMemoryDescriptor *md = nullptr;
+    unsigned branchesOn = 0;
+    bool windows = false, gccAxi = false;
+    do {
+        r[0] = 10;
+        if (!pll0On()) {r[0] = -10; break;}
+        bool rcgs = true;
+        for (const Rcg &c : kCaptureRcgs) if (!rcgSet(c.cmd, c.src, c.div)) {IOLog("HOUJI CAMERA: RCG %x not updated\n", c.cmd); rcgs = false;}
+        if (!rcgs) {r[0] = -11; break;}
+        for (uint32_t off : kCaptureBranches) {
+            if (!branchOn(off)) {IOLog("HOUJI CAMERA: branch %x halted (%08x)\n", off, (unsigned)gCamcc.va[off / 4]); r[0] = -12;}
+            ++branchesOn;
+        }
+        if (r[0] == -12) break;
+        gGcc.va[kGccCameraHfAxi / 4] |= 1u; dsb(); gccAxi = true;
+        if (!mapWindow(gCsiphy1, kCsiphy1, 0x2000) || !mapWindow(gCsidLite0, kCsidLite0, 0x1000) || !mapWindow(gVfeLite0, kVfeLite0, 0x2000)) {
+            r[0] = -13; break;
+        }
+        windows = true;
+        r[0] = 14;
+        md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, (IOOptionBits)kIODirectionInOut |
+                                                              (IOOptionBits)kIOMemoryPhysicallyContiguous, kCaptureBytes, 0xfffffffffffff000ull);
+        if (!md || md->prepare() != kIOReturnSuccess) {r[0] = -14; break;}
+        uint8_t *va = static_cast<uint8_t *>(md->getBytesNoCopy());
+        const uint64_t pa = md->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+        memset(va, 0, kCaptureBytes);
+        cleanInvalidate(va, kCaptureBytes);
+        uint32_t route[3] = {};
+        const char *why = houji_smmu_route_stream(kCameraStream, pa, kCaptureBytes, route);
+        IOLog("HOUJI CAMERA: buffer pa %llx, SMMU stream %x: %s (slot %u bank %u cbar %08x sctlr %08x)\n", (unsigned long long)pa, kCameraStream,
+              why ? why : "pass-through", route[0] & 0xffff, route[0] >> 16, route[1], route[2]);
+        if (why) {r[0] = -15; break;}
+        r[0] = 16;
+        const bool wm = vfeWmStart(pa);
+        csidConfigure();
+        csiphy1Up();
+        phyCtrl(6) |= 1u << 1; dsb();   // SHOW_REV_ID
+        r[1] = (int32_t)((csid(0x0) & 0xffff) | ((gCsiphy1.va[(0x1000 + 0xb0 + 48) / 4] & 0xff) << 16));
+        r[0] = 17;
+        csid(0x18) = (1u << 4) | (1u << 20); dsb();   // reg update for RDI 0
+        const bool rup = waitBits(&csid(0xec), 1u << 23, true, 100000);
+        csid(0x504) = 1u; dsb();                      // RDI start
+        unsigned failed = 0;
+        sensorProgram(failed);
+        r[0] = 18;
+        write16(kTeleAddr, 0x0100, 0x01, 1);
+        const bool done = waitBits(&csid(0x8c), 1u << 1, true, 500000);
+        const int frames = read16(kTeleAddr, 0x0005);
+        write16(kTeleAddr, 0x0100, 0x00, 1);
+        IOSleep(50);
+        csidStop(); csiphy1Down(); vfe(kWm0) = 0u; dsb();
+        r[0] = 19;
+        cleanInvalidate(va, kCaptureBytes);
+        r[2] = (int32_t)csid(0x9c); r[3] = (int32_t)csid(0x8c); r[4] = (int32_t)csid(0x520); r[5] = (int32_t)csid(0x524);
+        uint32_t sum = 0, nonzero = 0;
+        for (uint64_t i = 0; i < (1ull << 20); ++i) {sum += va[i]; nonzero += va[i] != 0;}
+        r[6] = (int32_t)sum;
+        uint16_t px[8];
+        for (unsigned k = 0; k < 2; ++k) {
+            const uint8_t *b = va + 5 * k;
+            for (unsigned j = 0; j < 4; ++j) px[4 * k + j] = (uint16_t)(b[j] << 2 | ((b[4] >> (2 * j)) & 3));
+        }
+        const uint8_t *last = va + kStride * (kHeight - 1);
+        IOLog("HOUJI CAMERA CAPTURE: wm %d rup %d bufdone %d, %u writes not acknowledged, frame counter %d, versions %06x, rx %08x bufdone %08x"
+              " bytes %08x %08x, first MiB sum %08x nonzero %u, px %03x %03x %03x %03x %03x %03x %03x %03x, last row %02x %02x %02x %02x\n",
+              wm, rup, done, failed, frames, (unsigned)r[1], (unsigned)r[2], (unsigned)r[3], (unsigned)r[4], (unsigned)r[5], sum, nonzero,
+              px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7], last[0], last[1], last[2], last[3]);
+        r[0] = 20;
+    } while (false);
+    if (windows) {release(gCsiphy1); release(gCsidLite0); release(gVfeLite0);}
+    for (unsigned i = branchesOn; i--;) {gCamcc.va[kCaptureBranches[i] / 4] &= ~1u; dsb();}
+    if (gccAxi) {gGcc.va[kGccCameraHfAxi / 4] &= ~1u; dsb();}
+    if (md) {md->complete(); md->release();}
+    powerDown(rpmh, kTeleCell, pw);
+    IOLog("HOUJI CAMERA CAPTURE: stage %d\n", (int)r[0]);
+}
+volatile bool gCaptureRequest;   // "camera capture"
 
 void cameraThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "houji-camera");
@@ -309,9 +517,10 @@ void cameraThread(void *, wait_result_t) {
     const bool gdscOn = waitBits(&gdsc[1], 1u << 16, true, 5000);
     cs[8] = (int32_t)((gdsc[0] & 0xfffff000u) | (gdscOn ? 1u : 0u));
     cs[0] = 3;
-    if (gStreamRequest) {
-        gStreamRequest = false;
-        streamTele(rpmh);
+    if (gStreamRequest || gCaptureRequest) {
+        const bool capture = gCaptureRequest;
+        gStreamRequest = gCaptureRequest = false;
+        if (capture) captureTele(rpmh); else streamTele(rpmh);
         *gdsc |= 1u; dsb();
         rpmh.close();
         cs[0] = 7;
@@ -336,13 +545,14 @@ extern "C" void houji_camera_report(void) {
     if (s[0]) IOLog("HOUJI CAMERA STATE: stage=%d rails=%x mclk=%08x devices=%d %03x %03x %03x %03x gdsc=%08x cells=%x\n", s[0], s[1],
                     (unsigned)s[2], s[3], s[4], s[5], s[6], s[7], (unsigned)s[8], s[9]);
 }
-// USB console "camera probe [CELL]": run the probe (again, once the previous run has finished (stage 7) or failed); anything else prints
-// the last result
+// USB console "camera probe [CELL]", "camera stream [VARIANT]", "camera capture": run it (again, once the previous run has finished
+// (stage 7) or failed); anything else prints the last result
 extern "C" void houji_camera_command(const char *what) {
-    const bool stream = !strncmp(what, "stream", 6);
-    if (strncmp(what, "probe", 5) && !stream) {houji_camera_report(); return;}
+    const bool stream = !strncmp(what, "stream", 6), capture = !strncmp(what, "capture", 7);
+    if (strncmp(what, "probe", 5) && !stream && !capture) {houji_camera_report(); return;}
     if (native_camera_stats[0] > 0 && native_camera_stats[0] != 7) {IOLog("HOUJI CAMERA: busy (stage %d)\n", native_camera_stats[0]); return;}
     gStreamRequest = stream;
+    gCaptureRequest = capture;
     gStreamVariant = (stream && what[6] == ' ' && what[7] >= '0' && what[7] <= '9') ? (unsigned)(what[7] - '0') : 0;
     gOnly = (!stream && what[5] == ' ' && what[6] >= '0' && what[6] <= '3') ? what[6] - '0' : -1;
     if (!native_camera_stats[0]) native_camera_stats[0] = 7;
