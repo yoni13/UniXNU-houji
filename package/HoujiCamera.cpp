@@ -579,6 +579,21 @@ void captureTele(Rpmh &rpmh) {
             const uint8_t *b = va + 5 * k;
             for (unsigned j = 0; j < 4; ++j) px[4 * k + j] = (uint16_t)(b[j] << 2 | ((b[4] >> (2 * j)) & 3));
         }
+        // The middle of each of the 8 colour bars (510 pixels each), rows 0-3, for a line pitch of 5100 (packed) and 5104 (16-byte
+        // aligned): the pitch whose rows 0 and 2 agree is the one written; RAW10 MIPI packing, 4 pixels in 5 bytes.
+        auto pixel = [&](uint64_t pitch, unsigned x, unsigned y) -> unsigned {
+            const uint8_t *g = va + y * pitch + (x / 4) * 5;
+            const unsigned j = x % 4;
+            return (unsigned)(g[j] << 2 | ((g[4] >> (2 * j)) & 3));
+        };
+        const uint64_t pitches[2] = {5100, 5104};
+        for (uint64_t pitch : pitches)
+            for (unsigned y = 0; y < 4; ++y)
+                IOLog("HOUJI CAMERA BARS pitch %llu row %u: %03x %03x %03x %03x %03x %03x %03x %03x | %03x %03x %03x %03x %03x %03x %03x %03x\n",
+                      (unsigned long long)pitch, y, pixel(pitch, 254, y), pixel(pitch, 764, y), pixel(pitch, 1274, y), pixel(pitch, 1784, y),
+                      pixel(pitch, 2294, y), pixel(pitch, 2804, y), pixel(pitch, 3314, y), pixel(pitch, 3824, y), pixel(pitch, 255, y),
+                      pixel(pitch, 765, y), pixel(pitch, 1275, y), pixel(pitch, 1785, y), pixel(pitch, 2295, y), pixel(pitch, 2805, y),
+                      pixel(pitch, 3315, y), pixel(pitch, 3825, y));
         const uint8_t *last = va + kStride * (kHeight - 1);
         IOLog("HOUJI CAMERA CAPTURE: wm %d rup %d bufdone %d, %u writes not acknowledged, frame counter %d, versions %06x, rx %08x bufdone %08x"
               " bytes %08x %08x, first MiB sum %08x nonzero %u, px %03x %03x %03x %03x %03x %03x %03x %03x, last row %02x %02x %02x %02x\n",
