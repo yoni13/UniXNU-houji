@@ -6,12 +6,13 @@
 //   selector 2 stop
 //   clientMemoryForType 0 / 1: buffer 0 / 1, read only. Frames are 4080x3072 MIPI RAW10 (4 pixels in 5 bytes), GRBG, 5104 bytes a
 //   line; the kernel cleans the finished buffer from the CPU caches before it publishes it.
-// The service is published at boot (registered late, as HoujiBattery is: its metaclasses are made when it is published).
+// The service is published at boot with hcf=1 (registered late, as HoujiBattery is: its metaclasses are made when it is published).
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
+#include <pexpert/pexpert.h>
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
 #include <sys/proc.h>
@@ -113,6 +114,9 @@ extern "C" void native_houji_camera_service_static_init(void) __asm__("__GLOBAL_
 
 // LegacyDisplayProbe.cpp's late probe: the metaclasses, then the service on the platform. Inert until a client starts the stream.
 extern "C" void houji_camera_frames_publish(void) {
+    // Opt-in (hcf=1) while it is new: root578, the first boot with it published unconditionally, gave no console.
+    unsigned enabled = 0;
+    if (!PE_parse_boot_argn("hcf", &enabled, sizeof enabled) || enabled != 1) return;
     if (native_camera_frames_state) return;
     struct Report {~Report() {if (native_camera_frames_state != 1) IOLog("HOUJI CAMERA FRAMES: not published (%d)\n", (int)native_camera_frames_state);}} report;
     gLock = IOLockAlloc();
