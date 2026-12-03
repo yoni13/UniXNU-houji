@@ -63,11 +63,11 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   // The runtime reports Vulkan's DeviceLost as Metal's code 11 (see -error).
   const bool lost=!self.failedLocally && nmb_command_buffer_metal_error_code(_handle)==11;
 + // A GPU hang does not fail the command buffer here (the kernel's recovery replays the ring; root553 had 4 hangs and no failed
-+ // command buffer): one that took over 300 ms from its commit to its completion is reported too, with its time.
++ // command buffer): one that took over 60 ms from its commit to its completion is reported too, with its time.
 + if(logToStderr() && !self.failedLocally && _handle) {
 +  const bool failed=nmb_command_buffer_status(_handle)==MTLCommandBufferStatusError;
 +  const uint64_t took=self.committedUs?nowUs()-self.committedUs:0;
-+  if(failed || took>300000) {
++  if(failed || took>60000) {
 +   char text[256]={};if(failed)nmb_command_buffer_error(_handle,text,sizeof text);
 +   NSString *names;@synchronized(self){names=[_pipelineNames componentsJoinedByString:@" "];}
 +   fprintf(stderr,"%s: native-metal: command buffer %s after %llu ms (%s): %s\n",getprogname(),failed?"failed":"slow",
