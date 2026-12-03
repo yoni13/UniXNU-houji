@@ -1,0 +1,24 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4558,9 +4558,18 @@
+ }
+ - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)d {
+  if(!d)return nil;
+- NmbHeap *handle=nmb_heap_new(gDevice,d.type,d.size,(uint64_t)d.resourceOptions);
++ // Options outside Metal's cache, storage and hazard fields (and its private bit 24), which the runtime refuses, are dropped: a heap
++ // descriptor of cameracaptured's Core Image passes such a value, its heap was refused, and an MPSImageAreaMax source made in it was
++ // nil (abort in CIMorphologyProcessor, houji root544). The first few are logged with the value.
++ uint64_t options=(uint64_t)d.resourceOptions;const uint64_t known=0xfull|(0xfull<<4)|(0x3ull<<8)|(1ull<<24);
++ if(options&~known) {
++  static std::atomic<int> told{0};
++  if(told.fetch_add(1)<4)NBLOG(@"native-metal: heap options 0x%llx: 0x%llx dropped",(unsigned long long)options,(unsigned long long)(options&~known));
++  options&=known;
++ }
++ NmbHeap *handle=nmb_heap_new(gDevice,d.type,d.size,options);
+  if(!handle){NBLOG(@"native-metal: heap refused: %@",lastError());return nil;}
+- NBHeap *heap=[NBHeap new];heap.handle=handle;heap.options=d.resourceOptions;heap.heapType=d.type;return (id<MTLHeap>)heap;
++ NBHeap *heap=[NBHeap new];heap.handle=handle;heap.options=(MTLResourceOptions)options;heap.heapType=d.type;return (id<MTLHeap>)heap;
+ }
+ // A descriptor the runtime refuses answers {0, 0}, as Metal answers one it makes no texture of.
+ - (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)d {
