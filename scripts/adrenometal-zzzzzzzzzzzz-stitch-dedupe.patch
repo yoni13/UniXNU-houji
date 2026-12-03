@@ -1,7 +1,29 @@
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -4780,10 +4780,16 @@
+@@ -4776,14 +4776,38 @@
+  if(!graphs.count || !functions.count){if(error)*error=nbError(@"a stitched library needs graphs and functions");return nil;}
+  NSString *dag=[(id<NBOriginalStitching>)self newDagStringWithGraphs:graphs];
+  if(!dag.length){if(error)*error=nbError(@"the stitching graphs have no DAG text");return nil;}
++ // A function named apart from its library function (Core Image's portrait filters stitch _pf_portraitSpotKernel as
++ // _pf_portraitSpotKernel_0 and _1) has the library function's bitcode, whose symbol is the library name: the DAG names it by that
++ // ("missing function '_pf_portraitSpotKernel_1' required by DAG", houji root546). Longer names first, whole identifiers only.
++ NSMutableDictionary<NSString *,NSString *> *symbols=[NSMutableDictionary dictionary];
++ for(id function in functions) {
++  if(![function isKindOfClass:[NBFunction class]])continue;
++  NBFunction *f=(NBFunction *)function;
++  if(f.sourceName.length && f.name.length && ![f.name isEqualToString:f.sourceName])symbols[f.name]=f.sourceName;
++ }
++ NSArray<NSString *> *renamed=[symbols.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *x,NSString *y) {
++  return x.length>y.length?NSOrderedAscending:x.length<y.length?NSOrderedDescending:[x compare:y];
++ }];
++ for(NSString *name in renamed) {
++  NSString *pattern=[NSString stringWithFormat:@"(?<![A-Za-z0-9_$.])%@(?![A-Za-z0-9_$.])",[NSRegularExpression escapedPatternForString:name]];
++  NSRegularExpression *re=[NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
++  if(re)dag=[re stringByReplacingMatchesInString:dag options:0 range:NSMakeRange(0,dag.length)
++                                      withTemplate:[NSRegularExpression escapedTemplateForString:symbols[name]]];
++ }
+  std::vector<uint8_t> request;
   auto word=[&](uint32_t v){const uint8_t *b=(const uint8_t *)&v;request.insert(request.end(),b,b+4);};
   const char *text=dag.UTF8String;
   word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
