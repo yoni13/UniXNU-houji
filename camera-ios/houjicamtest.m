@@ -7,6 +7,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
+#import <OSLog/OSLog.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <stdarg.h>
@@ -188,7 +189,56 @@ static void stitchableReflectionCheck(NSString *path, NSString *name) {
     }
 }
 
+// CIPortraitLightingSide, whose nil output ended cameracaptured's portrait prewarm (houji root535-537): its input keys, its output with
+// a plain image, and Core Image's own log lines of this process meanwhile (OSLogStore of the current process).
+static void portraitFilterCheck(void) {
+    NSDate *since = [NSDate date];
+    NSBundle *plugin = [NSBundle bundleWithPath:@"/System/Library/CoreImage/PortraitFilters.cifilter"];
+    NSError *loadError = nil;
+    logf_("portrait: bundle load %d (%s), class %s", [plugin loadAndReturnError:&loadError], loadError.description.UTF8String ?: "-",
+          NSClassFromString(@"CIPortraitLightingSide") ? "present" : "absent");
+    CIFilter *filter = [CIFilter filterWithName:@"CIPortraitLightingSide"];
+    if (!filter) filter = [NSClassFromString(@"CIPortraitLightingSide") new];
+    logf_("portrait: filter %s, inputs %s", filter ? "made" : "nil", [[filter.inputKeys componentsJoinedByString:@","] UTF8String] ?: "-");
+    if (filter) {
+        [filter setDefaults];
+        CIImage *image = [[CIImage imageWithColor:[CIColor colorWithRed:0.5 green:0.4 blue:0.3]] imageByCroppingToRect:CGRectMake(0, 0, 256, 256)];
+        for (NSString *key in filter.inputKeys) {
+            id value = [filter valueForKey:key];
+            NSString *type = filter.attributes[key][kCIAttributeClass];
+            if (!value && [type isEqualToString:@"CIVector"]) [filter setValue:[CIVector vectorWithX:128 Y:128] forKey:key];
+            else if (!value && [type isEqualToString:@"NSNumber"]) [filter setValue:@0.5 forKey:key];
+            else if (!value && [type isEqualToString:@"CIImage"]) [filter setValue:image forKey:key];
+            logf_("portrait: input %s (%s) = %s", key.UTF8String, type.UTF8String ?: "?",
+                  [[[filter valueForKey:key] description] substringToIndex:MIN([[[filter valueForKey:key] description] length], (NSUInteger)60)].UTF8String ?: "nil");
+        }
+        [filter setValue:image forKey:kCIInputImageKey];
+        // A strength of 0 passes the image through (root539); the prewarm's is not.
+        [filter setValue:@0.8 forKey:@"inputStrength"];
+        CIImage *output = filter.outputImage;
+        logf_("portrait: output %s", output ? output.description.UTF8String : "nil");
+        if (output) {
+            CIContext *context = [CIContext context];
+            uint8_t pixel[4] = {0};
+            [context render:output toBitmap:pixel rowBytes:4 bounds:CGRectMake(128, 128, 1, 1) format:kCIFormatRGBA8 colorSpace:nil];
+            logf_("portrait: rendered pixel %u %u %u %u", pixel[0], pixel[1], pixel[2], pixel[3]);
+        }
+    }
+    NSError *error = nil;
+    OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&error];
+    OSLogEnumerator *entries = [store entriesEnumeratorWithOptions:0 position:[store positionWithDate:since]
+                                                         predicate:[NSPredicate predicateWithFormat:@"subsystem BEGINSWITH 'com.apple.coreimage'"] error:&error];
+    if (!entries) logf_("portrait: no log store: %s", error.description.UTF8String);
+    unsigned shown = 0;
+    for (OSLogEntry *entry in entries) {
+        if (++shown > 60) break;
+        logf_("portrait log: %s", [entry.composedMessage substringToIndex:MIN(entry.composedMessage.length, (NSUInteger)300)].UTF8String);
+    }
+}
+
 int main(int argc, char **argv) {
+    // Core Image's log of this process into a file (it reads CI_LOG_FILE once), for the portrait filter check below.
+    setenv("CI_LOG_FILE", "/private/var/tmp/houjicamtest-ci.log", 1);
     @autoreleasepool {
         // A daemon without an entry in the jetsam properties may keep 6 MB while inactive (killed reading a Core Image library,
         // houji root523/527/528; the job's JetsamProperties are not taken): MEMORYSTATUS_CMD_SET_MEMLIMIT_PROPERTIES, 512 MB fatal.
@@ -198,7 +248,7 @@ int main(int argc, char **argv) {
         // PortraitFilters' kernels: cameracaptured's prewarm trapped on _pf_highKey's reflection (houji root524-526). On request only:
         // reading the reflection buffer as its sized entry crashed (root530).
         // What Metal's reflection states for Core Image's own (non-visible) kernels: the shape the plugin gives a visible one.
-        bindingShapes(@"/System/Library/Frameworks/CoreImage.framework/ci_filters.metallib");
+        portraitFilterCheck();
         if (argc > 1 && !strcmp(argv[1], "reflection")) {
             NSString *portrait = @"/System/Library/CoreImage/PortraitFilters.cifilter/portrait_filters.metallib";
             reflectionCheck(portrait, @[@"_pf_highKey", @"_pf_kickLightKernel_pos"]);

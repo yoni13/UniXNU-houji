@@ -50,7 +50,7 @@ def build(source, output, include, info, entitlements, identifier):
     env = {"DEVELOPER_DIR": XCODE, "PATH": "/usr/bin:/bin"}
     command = ["xcrun", "-sdk", "iphoneos", "clang", "-arch", "arm64", "-mios-version-min=17.0", "-fobjc-arc", "-O2",
                "-I", include, "-framework", "Foundation", "-framework", "CoreMedia", "-framework", "CoreVideo",
-               "-framework", "CoreMediaIO", "-framework", "AVFoundation", "-framework", "Metal", "-framework", "CoreImage",
+               "-framework", "CoreMediaIO", "-framework", "AVFoundation", "-framework", "Metal", "-framework", "CoreImage", "-framework", "OSLog",
                "-o", output, source]
     if info:
         command += ["-sectcreate", "__TEXT", "__info_plist", info]
