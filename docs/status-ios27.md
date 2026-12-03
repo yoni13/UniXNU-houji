@@ -91,6 +91,14 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   status stays 0, WM 0's address register still holds the start address: no byte moved. root572 (c8566f2, BCM MM1 enabled, the
   camera NoC port: mainline icc sm8650.c `bcm_mm1` has `qnm_camnoc_hf`): unchanged. Not yet tried: the CAMNOC's own setup (CPAS
   programs camnoc QoS/flush registers), the IFE lite's CDM/RUP path beyond the CSID's RUP/AUP, and the camera NoC's other votes.
+  root573 (3adbc93, the CAMNOC Q-channel of the CPAS top, vendor `cpastop_v880_100.h` qchannel_ctrl 0x5c / status 0x60, CPAS top
+  0xac13000 from the handset's `qcom,cam-cpas` node; ICP clock on as the errata asks): ctrl 1 but status 0, **QACCEPTN never
+  asserted: the CAMNOC itself was not running**. The handset's cam-cpas clock list has more than mainline's: cpas_fast_ahb (fast AHB
+  RCG 0x10018), camnoc_axi_nrt 0x13284, camnoc_dcd_xo 0x13290, camnoc_xo 0x13294, cpas_core_ahb 0x132d0, gcc_camera_sf_axi 0x2601c.
+  **root574 (ad5f53a, those clocks): the Q-channel accepts (status 1), and the first frame is written to memory**: IFE lite top
+  status RDI 0 SOF and EOF (0xc), CSID buf done for lite RDI 0, WM 0's address status advanced, 576 990 non-zero bytes in the first
+  MiB, the first pixels 0x3ff (the colour bars' first bar is white), the last row white too; no SMMU fault, 0.65 s from RDI start to
+  buf done (the sensor's first frame). 10cba07 samples each of the 8 bars on rows 0-3 for both line pitches.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
