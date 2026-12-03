@@ -80,13 +80,13 @@ class HoujiCameraFramesClient : public IOUserClient {
         return kIOReturnSuccess;
     }
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *, OSObject *, void *) APPLE_KEXT_OVERRIDE {
-        static const IOExternalMethodDispatch methods[3] = {
+        static IOExternalMethodDispatch methods[3] = {   // not const: __DATA, not the full __DATA_CONST (see HoujiCamera.cpp kCameras)
             {&HoujiCameraFramesClient::sStart, 0, 0, 4, 0},
             {&HoujiCameraFramesClient::sState, 0, 0, 6, 0},
             {&HoujiCameraFramesClient::sStop, 0, 0, 0, 0},
         };
         if (selector >= 3) return kIOReturnUnsupported;
-        return IOUserClient::externalMethod(selector, args, const_cast<IOExternalMethodDispatch *>(&methods[selector]), this, nullptr);
+        return IOUserClient::externalMethod(selector, args, &methods[selector], this, nullptr);
     }
     IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE {
         if (type > 1 || !gBuffers[type]) return kIOReturnBadArgument;
