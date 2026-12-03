@@ -498,8 +498,12 @@ void captureTele(Rpmh &rpmh) {
         // next frame start, so it is read after streaming.
         csid(0x504) = 1u; dsb();
         csid(0x18) = (1u << 4) | (1u << 20); dsb();
-        // VFE lite top, bus and WM 0, and the CSID's top, before and after streaming: which of them sees the frames.
-        dumpRegs("vfe-before", gVfeLite0, 0x0, 0x60);
+        // IFE lite diagnostics (vendor cam_vfe_lite78x.h, its offsets less 0x1000: the vendor maps IFE lite from the CSID lite base):
+        // diag_config 0x40 bit 0 (the sensor's measured lines and pixels in diag_sensor_status 0x44/0x48), top_debug_cfg 0x74 = 3
+        // (top_debug 0x5c-0x6c; RDI 0's state is 0x68 bits 3:0), top IRQ masks 0x24/0x28 and bus IRQ mask 0x218 all set (status
+        // latches; no interrupt is routed), WM 0 debug_status_cfg 0x484.
+        vfe(0x40) |= 1u; vfe(0x74) = 3u; vfe(0x24) = 0xffffffffu; vfe(0x28) = 0xffffffffu; vfe(0x218) = 0xffffffffu; vfe(kWm0 + 0x84) = 1u; dsb();
+        dumpRegs("vfe-before", gVfeLite0, 0x0, 0x80);
         unsigned failed = 0;
         sensorProgram(failed);
         r[0] = 18;
@@ -513,8 +517,9 @@ void captureTele(Rpmh &rpmh) {
               " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248), (unsigned)csid(0x218),
               (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c), phy[0], phy[1],
               phy[2], phy[3], phy[4], phy[5], phy[6], phy[7], phy[8], phy[9], phy[10]);
-        dumpRegs("vfe-after", gVfeLite0, 0x0, 0x60); dumpRegs("vfe-after", gVfeLite0, 0x200, 0x2c0); dumpRegs("vfe-after", gVfeLite0, 0x400, 0x480);
-        dumpRegs("csid-after", gCsidLite0, 0x7c, 0x9c); dumpRegs("csid-after", gCsidLite0, 0x500, 0x600);
+        dumpRegs("vfe-after", gVfeLite0, 0x0, 0x80); dumpRegs("vfe-after", gVfeLite0, 0x200, 0x280); dumpRegs("vfe-after", gVfeLite0, 0x2c0, 0x2e0);
+        dumpRegs("vfe-after", gVfeLite0, 0x460, 0x4a0);
+        dumpRegs("csid-after", gCsidLite0, 0x7c, 0x9c); dumpRegs("csid-after", gCsidLite0, 0x580, 0x600);
         houji_smmu_global_fault(gf, false);
         IOLog("HOUJI CAMERA: SMMU global fault after: sGFSR %08x syn %08x stream-id %08x %08x; WM0 cfg %08x addr %08x, VFE lite %08x %08x\n",
               gf[0], gf[1], gf[2], gf[3], (unsigned)vfe(kWm0), (unsigned)vfe(kWm0 + 0x04), (unsigned)vfe(0x0), (unsigned)vfe(0x4));
