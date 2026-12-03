@@ -44,33 +44,40 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   ENCODE([self check:nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle]) what:"setRenderPipelineState"]);
  }
  - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:1];}
-@@ -3306,6 +3314,13 @@
+@@ -3305,6 +3313,13 @@
+ - (void)setProtectionOptions:(uint64_t)options {if(options)[self refuse:[NSString stringWithFormat:@"protection options 0x%llx",options]];}
  - (void)refuse:(NSString *)what {
   if(!self.encodeFailure){self.encodeFailure=what;NBLOG(@"native-metal: command buffer refused: %@",what);}
- }
++}
 +- (void)notePipeline:(NSString *)name {
 + if(!logToStderr())return;
 + @synchronized(self) {
 +  if(!_pipelineNames)_pipelineNames=[NSMutableArray array];
 +  if(_pipelineNames.count<48 && ![_pipelineNames.lastObject isEqualToString:name?:@"?"])[_pipelineNames addObject:name?:@"?"];
 + }
-+}
+ }
  - (MTLCommandBufferStatus)status {
   if(self.failedLocally)return MTLCommandBufferStatusError;
-  // The runtime submits on the committing thread: a commit that submits its own last batch runs the scheduled handlers before
-@@ -3599,6 +3614,11 @@
+@@ -3599,6 +3614,18 @@
   }
   // The runtime reports Vulkan's DeviceLost as Metal's code 11 (see -error).
   const bool lost=!self.failedLocally && nmb_command_buffer_metal_error_code(_handle)==11;
-+ if(logToStderr() && !self.failedLocally && _handle && nmb_command_buffer_status(_handle)==MTLCommandBufferStatusError) {
-+  char text[256]={};nmb_command_buffer_error(_handle,text,sizeof text);
-+  NSString *names;@synchronized(self){names=[_pipelineNames componentsJoinedByString:@" "];}
-+  fprintf(stderr,"%s: native-metal: command buffer failed (%s): %s\n",getprogname(),text,names.UTF8String?:"-");
++ // A GPU hang does not fail the command buffer here (the kernel's recovery replays the ring; root553 had 4 hangs and no failed
++ // command buffer): one that took over 300 ms from its commit to its completion is reported too, with its time.
++ if(logToStderr() && !self.failedLocally && _handle) {
++  const bool failed=nmb_command_buffer_status(_handle)==MTLCommandBufferStatusError;
++  const uint64_t took=self.committedUs?nowUs()-self.committedUs:0;
++  if(failed || took>300000) {
++   char text[256]={};if(failed)nmb_command_buffer_error(_handle,text,sizeof text);
++   NSString *names;@synchronized(self){names=[_pipelineNames componentsJoinedByString:@" "];}
++   fprintf(stderr,"%s: native-metal: command buffer %s after %llu ms (%s): %s\n",getprogname(),failed?"failed":"slow",
++           (unsigned long long)(took/1000),text,names.UTF8String?:"-");
++  }
 + }
   void (^run)(void)=^{
    frontStage(self->traceNumber,self.commitIndex,12);
    DetailCommandScope commandScope(self->traceNumber);
-@@ -4862,7 +4882,8 @@
+@@ -4862,7 +4889,8 @@
    NmbComputePipelineDescriptor p={};p.function=built.handle;p.max_call_stack_depth=1;
    *reflection=(MTLComputePipelineReflection *)computeReflection(&p);
   }
@@ -80,7 +87,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
                                                         reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
-@@ -4887,6 +4908,7 @@
+@@ -4887,6 +4915,7 @@
   }
   if(reflection && wantsReflection(options))*reflection=(MTLComputePipelineReflection *)computeReflection(&p);
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;gPipelines++;
@@ -88,7 +95,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(error)*error=nil;return (id<MTLComputePipelineState>)state;
  }
  // iPadOS 27's QuartzCore builds its backdrop compute pipelines (Liquid Glass luma, backdrop capture) with this short form: unanswered, the
-@@ -4971,6 +4993,7 @@
+@@ -4971,6 +5000,7 @@
    return nil;
   }
   NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;state.stateFormat=(uint32_t)d.colorAttachments[0].pixelFormat;gPipelines++;if(error)*error=nil;
