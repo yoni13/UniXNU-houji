@@ -1,10 +1,12 @@
 diff --git a/crates/metal2vulkan/src/library/function.rs b/crates/metal2vulkan/src/library/function.rs
 --- a/crates/metal2vulkan/src/library/function.rs
 +++ b/crates/metal2vulkan/src/library/function.rs
-@@ -85,6 +85,29 @@
+@@ -83,6 +83,29 @@
+     /// the whole module of a wrapper or raw input.
+     bitcode: Range<usize>,
      source: EntrySource,
- }
- 
++}
++
 +/// houji: [`Function::core_image_kernel`]'s answer.
 +#[non_exhaustive]
 +#[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,21 +28,21 @@ diff --git a/crates/metal2vulkan/src/library/function.rs b/crates/metal2vulkan/s
 +    pub type_name: Option<String>,
 +    /// `air.arg_name`.
 +    pub name: Option<String>,
-+}
-+
+ }
+ 
  /// Where an entry's AIR comes from, with what its compile needs besides the bitcode.
- #[derive(Debug, PartialEq, Eq)]
- enum EntrySource {
-@@ -495,6 +518,50 @@
+@@ -495,6 +518,80 @@
          crate::reflection::function_reflection(self, &mut m).map(Some)
      }
  
-+    /// houji: a Core Image kernel's parameters as its AIR metadata (`!air.ci`) states them, in
-+    /// parameter order, with its return type's name: what the frontend answers for
-+    /// `-[MTLFunction arguments]` of a visible Core Image kernel, whose arguments Metal gets only
-+    /// from the GPU vendor's compiler (Core Image compares them with its kernel source's). `None`
-+    /// when the function's module declares no Core Image kernel of its name (one that declares a
-+    /// single kernel answers that one). It decodes the function's AIR under `budget`.
++    /// houji: a Core Image kernel's parameters as its AIR metadata states them, in parameter
++    /// order, with its return type's name: what the frontend answers for `-[MTLFunction
++    /// arguments]` of a visible Core Image kernel, whose arguments Metal gets only from the GPU
++    /// vendor's compiler (Core Image compares them with its kernel source's). A `!air.ci` kernel
++    /// gives each parameter's role; a `!air.visible` function (a `[[stitchable]]` Core Image
++    /// kernel, as PortraitFilters' are) its inputs, role `Visible`, without its padding. `None`
++    /// when the function's module declares neither of its name (a module that declares a single
++    /// one answers that one). It decodes the function's AIR under `budget`.
 +    pub fn core_image_kernel(&self, budget: &Budget) -> Result<Option<CoreImageKernelInfo>, Error> {
 +        let e = self.entry()?;
 +        let bitcode = self
@@ -56,6 +58,34 @@ diff --git a/crates/metal2vulkan/src/library/function.rs b/crates/metal2vulkan/s
 +                .iter()
 +                .find(|k| k.name.to_string() == e.name)
 +                .or(if kernels.len() == 1 { kernels.first() } else { None });
++            if kernel.is_none() {
++                let visible = &decoded.abi.visible_functions;
++                let function = visible
++                    .iter()
++                    .find(|v| v.name.to_string() == e.name)
++                    .or(if visible.len() == 1 { visible.first() } else { None });
++                return Ok(function.map(|v| CoreImageKernelInfo {
++                    params: v
++                        .params
++                        .iter()
++                        .filter_map(|p| match &p.kind {
++                            crate::air::abi::VisibleParamKind::Input { type_name, name } => {
++                                Some(CoreImageParameterInfo {
++                                    role: "Visible".to_string(),
++                                    type_name: type_name.as_ref().map(ToString::to_string),
++                                    name: name.as_ref().map(ToString::to_string),
++                                })
++                            }
++                            crate::air::abi::VisibleParamKind::Padding => None,
++                        })
++                        .collect(),
++                    output_type: v
++                        .outputs
++                        .first()
++                        .and_then(|o| o.type_name.as_ref())
++                        .map(ToString::to_string),
++                }));
++            }
 +            Ok(kernel.map(|k| CoreImageKernelInfo {
 +                params: k
 +                    .params
