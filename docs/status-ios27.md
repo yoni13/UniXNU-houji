@@ -151,6 +151,12 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   - houjicamtest (root548/549): Core Image renders through the system device give zeros (a constant colour, CIColorControls, a blur,
     CIMorphologyMaximum, `render:toBitmap:`), and a `CIRenderTask` it waits for did not complete within a minute; root550 (no reset)
     reached 74 C and the guard parked it. Core Image's own GPU work not completing in a client is the next question.
+  - root551 (cameracaptured left disabled by the board): the same four renders complete with the right pixels (128 102 77 255, grey
+    107, the blur and the morphology 127 102 76 255). root552 (cameracaptured on): `gpuf` counts 3 GPU hangs by 162 s and 6 by 206 s,
+    guilty pid 61, then 361 (cameracaptured instances), no SMMU faults. cameracaptured's start-up prewarm submits GPU work that hangs
+    the Adreno; the hung command buffers fail, which is how the MPS source ends nil, and it also stalls other clients' work.
+    `FigCapturePreloadShaders` is called unconditionally from cameracaptured's main, and what `PrewarmThreadSafeSBPs` prewarms comes
+    from `CMCapture.framework/D93/CameraSetup.plist` (system volume). Which shader hangs is not identified yet.
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).
