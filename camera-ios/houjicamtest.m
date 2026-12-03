@@ -318,13 +318,31 @@ int main(int argc, char **argv) {
         AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:chosen error:&error];
         if (!input) { logf_("input failed: %s", error.description.UTF8String); return 1; }
         AVCaptureSession *session = [AVCaptureSession new];
+        // Exactly what the device sends (1280x720 420v at 30), nothing to scale or stabilise: cameracaptured's scaler (FigM2MController,
+        // a hardware scaler this phone lacks) and video stabilisation failed to build in root582, and the preset-High session's graph
+        // did not start (-16401).
+        session.sessionPreset = AVCaptureSessionPresetInputPriority;
+        AVCaptureDeviceFormat *exact = nil;
+        for (AVCaptureDeviceFormat *f in chosen.formats) {
+            const CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(f.formatDescription);
+            if (d.width == 1280 && d.height == 720) exact = f;
+        }
+        if (exact && [chosen lockForConfiguration:&error]) {
+            chosen.activeFormat = exact;
+            [chosen unlockForConfiguration];
+            logf_("active format %s", exact.description.UTF8String);
+        } else logf_("no 1280x720 format set: %s", error.description.UTF8String);
         if (![session canAddInput:input]) { logf_("session refuses the input"); return 1; }
         [session addInput:input];
         AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
         HCTSink *sink = [HCTSink new];
         [output setSampleBufferDelegate:sink queue:dispatch_queue_create("houjicamtest.frames", DISPATCH_QUEUE_SERIAL)];
         if (![session canAddOutput:output]) { logf_("session refuses the output"); return 1; }
+        output.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
         [session addOutput:output];
+        AVCaptureConnection *connection = [output connectionWithMediaType:AVMediaTypeVideo];
+        if (connection.isVideoStabilizationSupported) connection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
+        logf_("connection %s, stabilization supported %d", connection ? "made" : "missing", connection.isVideoStabilizationSupported);
         [[NSNotificationCenter defaultCenter] addObserverForName:AVCaptureSessionRuntimeErrorNotification object:session queue:nil
                                                       usingBlock:^(NSNotification *note) {
             logf_("runtime error: %s", [note.userInfo[AVCaptureSessionErrorKey] description].UTF8String);

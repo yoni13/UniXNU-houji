@@ -64,8 +64,12 @@ int main(void) {
                 // cameracaptured: default, error and fault messages (logType 0, 0x10, 0x11), not info (1) or debug (2): those filled the
                 // 1 MiB before its first crash, and the console fetches the file slowly while the service runs the phone hot. The test
                 // client's CFPrefs and CFBundle debug lines are filtered out by the predicate (they made diagnosticd drop 756 events).
-                if ([[event process] isEqualToString:@"cameracaptured"] && ([event logType] == 1 || [event logType] == 2)) return;
                 NSString *message = [event composedMessage] ?: @"";
+                // Its info lines about the capture session and its graph are kept too (what a -16401 session failure comes from).
+                if ([[event process] isEqualToString:@"cameracaptured"] &&
+                    ([event logType] == 2 || ([event logType] == 1 && [message rangeOfString:@"Session"].location == NSNotFound &&
+                                              [message rangeOfString:@"raph"].location == NSNotFound &&
+                                              [message rangeOfString:@"err"].location == NSNotFound))) return;
                 if (message.length > 400) message = [message substringToIndex:400];
                 put([NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
                      [event subsystem] ?: @"-", [event category] ?: @"-", message]);
