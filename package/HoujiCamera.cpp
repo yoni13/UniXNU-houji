@@ -323,7 +323,7 @@ bool pll0On() {
     pll[0x2c / 4] = 0x0u; pll[0x30 / 4] = 0x3u; pll[0x34 / 4] = 0x9000u; pll[0x38 / 4] = 0x34u;   // TEST_CTL, _U, _U1, _U2
     pll[0] = (pll[0] & ~1u) | (1u << 2); dsb();                                          // output off, RESET_N
     pll[0x04 / 4] = 0x1u; dsb();                                                          // run
-    const bool locked = waitBits(&pll[0x0c / 4], 1u << 31, true, 2000);
+    const bool locked = waitBits(&pll[0], 1u << 31, true, 2000);   // LOCK_DET in PLL_MODE (clk-alpha-pll.c wait_for_pll)
     if (locked) {pll[0x18 / 4] |= 0x7u; pll[0] |= 1u; dsb();}
     IOLog("HOUJI CAMERA: PLL0 %s (mode %08x status %08x l %08x)\n", locked ? "locked" : "NOT locked", (unsigned)pll[0],
           (unsigned)pll[0x0c / 4], (unsigned)pll[0x10 / 4]);
@@ -384,6 +384,7 @@ void csiphy1Down() {phyCtrl(5) = 0u; phyCtrl(6) = 0u; dsb();}
 // RDI 0), RDI 0 status 0xec (bit 23 RUP done), byte counters 0x520/0x524.
 volatile uint32_t &csid(uint32_t off) {return gCsidLite0.va[off / 4];}
 void csidConfigure() {
+    csid(0x94) = 2u; csid(0x14) = 1u; csid(0x90) = 2u; dsb();   // buf done RDI 0: clear, IRQ_CMD clear, mask (csid_reset; no IRQ is routed)
     csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (0x2bu << 16); dsb();
     csid(0x510) = (1u << 15) | (1u << 10) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8); dsb();
     csid(0x54c) = 0u; csid(0x548) = 1u; csid(0x504) = 0u; dsb();
@@ -426,12 +427,12 @@ void captureTele(Rpmh &rpmh) {
         bool rcgs = true;
         for (const Rcg &c : kCaptureRcgs) if (!rcgSet(c.cmd, c.src, c.div)) {IOLog("HOUJI CAMERA: RCG %x not updated\n", c.cmd); rcgs = false;}
         if (!rcgs) {r[0] = -11; break;}
+        gGcc.va[kGccCameraHfAxi / 4] |= 1u; dsb(); gccAxi = true;   // before the CAMNOC branch: its AXI side runs on it
         for (uint32_t off : kCaptureBranches) {
             if (!branchOn(off)) {IOLog("HOUJI CAMERA: branch %x halted (%08x)\n", off, (unsigned)gCamcc.va[off / 4]); r[0] = -12;}
             ++branchesOn;
         }
         if (r[0] == -12) break;
-        gGcc.va[kGccCameraHfAxi / 4] |= 1u; dsb(); gccAxi = true;
         if (!mapWindow(gCsiphy1, kCsiphy1, 0x2000) || !mapWindow(gCsidLite0, kCsidLite0, 0x1000) || !mapWindow(gVfeLite0, kVfeLite0, 0x2000)) {
             r[0] = -13; break;
         }
