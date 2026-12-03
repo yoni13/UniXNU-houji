@@ -18,9 +18,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = "org.unixnu.houjicam"
+TEST_LABEL = "org.unixnu.houjicamtest"
 # cameracaptured names a daemon client by its launchd label (root580: "[org.unixnu.houjicamtest]"), and lets a non-standard client
-# run only if that name is on CMCapture's allow-list (see test_info below): the test client's label is the factory tool's.
-TEST_LABEL = "com.apple.fatool"
+# run only if that name is on CMCapture's allow-list (see test_info below). The merge (build-boot-runtime.py) adds only org.unixnu.*
+# jobs; after it, the test client's job alone takes the factory tool's label, which no job of this image has (checked).
+TEST_RUN_LABEL = "com.apple.fatool"
 LOG_LABEL = "org.unixnu.houjilog"
 XCODE = "/Applications/Xcode_26.6.app/Contents/Developer"
 
@@ -140,6 +142,13 @@ def main():
     jobs[0]["StandardErrorPath"] = jobs[0]["StandardOutPath"] = "/private/var/tmp/cameracaptured.err"
     # The Adreno Metal plugin's refusals (NBLOG) on that stderr too.
     jobs[0].setdefault("EnvironmentVariables", {})["NMB_LOG_STDERR"] = "1"
+    daemons = merged["LaunchDaemons"]
+    if any(job.get("Label") == TEST_RUN_LABEL for job in daemons.values()):
+        raise SystemExit(f"{TEST_RUN_LABEL} is a job of this image: not taking its label")
+    tests = [key for key, job in daemons.items() if job.get("Label") == TEST_LABEL]
+    if len(tests) != 1:
+        raise SystemExit(f"expected one {TEST_LABEL} job")
+    daemons[tests[0]]["Label"] = TEST_RUN_LABEL
     cache.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_BINARY))
     cache_report.update(runtime.sign_launchd_cache(cache))
     files = [p for p in out.rglob("*") if p.is_file() and p.name != "report.json" and "work" not in p.parts]
