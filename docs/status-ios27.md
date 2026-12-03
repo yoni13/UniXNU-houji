@@ -67,8 +67,15 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   (0x0005) goes 255 before, then 2, 8, 23, 44 over 1.45 s: about 30 frames a second on the MIPI lanes. With the 19.2 MHz crystal
   MCLK (`camera stream 0`: EXTCLK set to 19.2 MHz; `camera stream 1`: also the PLL multipliers scaled) the mode register reads
   streaming but the counter stays 255 (root499): the sensor's PLL does not start. Nothing receives the lanes yet.
-- Next on the kernel side: CSIPHY 1 (the tele's `csiphy-sd-index`), CSID and an IFE (lite) RDI write master into memory mapped
-  through the camera SMMU stream. On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
+- **Receive path, `camera capture`** (stage 3, `captureTele` in `package/HoujiCamera.cpp`): CSIPHY 1 (the tele's
+  `csiphy-sd-index`) -> CSID lite 0 -> VFE lite 0 RDI 0 write master into a 16 MiB contiguous buffer, the camera's apps-SMMU stream
+  0x800 given a pass-through context; values from mainline camss for SM8650 and camcc-sm8650.c; 1401.6 Mbit/s a lane, settle count
+  29. root561 (kernel eea7e4e): no fault and no hang; PLL0 locked, every RCG and branch came up, SMMU stream 0x800 routed (slot 103,
+  bank 67), the sensor streamed (frame counter 35), but the CSID saw nothing: RX status, buffer done, byte counters 0, buffer all
+  zero. That build enabled the PHY lanes with CTRL5 0x7f, without the clock lane (CLK_ENABLE is bit 7; data lanes are bit
+  2 * position: 0xd5) and without the 209 us lane delays; ff2edfc fixes both and reports the CSID packet/ECC/CRC counters, the
+  captured short and long packets and the PHY status registers. Not yet run.
+- On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
   on this image is, with `CMIOExtensionMachServiceName` in its Info.plist and `com.apple.private.cmio.extension.configuration`.
@@ -157,6 +164,16 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     the Adreno; the hung command buffers fail, which is how the MPS source ends nil, and it also stalls other clients' work.
     `FigCapturePreloadShaders` is called unconditionally from cameracaptured's main, and what `PrewarmThreadSafeSBPs` prewarms comes
     from `CMCapture.framework/D93/CameraSetup.plist` (system volume). Which shader hangs is not identified yet.
+  - Narrowing it (gpu63-gpu67, `adrenometal-zzzzzzzzzzzzz-hang-names.patch`, all only with `NMB_LOG_STDERR`): no command buffer
+    *fails* on a hang (the kernel's recovery replays the ring; root553/554). The GPU job timeline (root557) shows the guilty job, pid
+    61 at low priority, with no GPU time stamped and retired ~2.9 s later by the recovery. The event-wait report (gpu66/67) shows no
+    wait that its event had not reached. root560 (gpu67, seed leanlc98; 4 hangs by 167 s, guilty pid 61, no SMMU faults): the one
+    slow command buffer is **`MinFilter2HRadiusAboveLogCutoff`, 6513 ms**, and it is followed straight away by the
+    `[MPSImageAreaMax apply...] source may not be nil` abort. That is MPSImage's morphology minimum for a wide radius
+    (`MPSImage.framework/default.metallib`): `MinMaxFilterImpl` fills threadgroup memory in loops that step by `threads_per_threadgroup
+    * 4` (a scalar `ushort` argument), with threadgroup barriers in uniform loops. Not yet known whether the translation stalls (for
+    example a zero step) or runs correctly but far too slowly. The same boot also refused one compute pipeline for its threadgroup
+    memory size (`Unsupported ThreadgroupMemorySize`); which one is not logged yet. Earlier boots' interleaved runs (root559) are void.
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).
