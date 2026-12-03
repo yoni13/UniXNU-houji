@@ -104,7 +104,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +  if(!binding)return nil;
 +  [bindings addObject:binding];
 + }
-+ if(logToStderr())fprintf(stderr,"%s: native-metal: Core Image kernel %s from AIR: %lu arguments [%s]\n",getprogname(),function.name.UTF8String?:"?",
++ if(getenv("NMB_LOG_CI"))fprintf(stderr,"%s: native-metal: Core Image kernel %s from AIR: %lu arguments [%s]\n",getprogname(),function.name.UTF8String?:"?",
 +                          (unsigned long)bindings.count,[[lines componentsJoinedByString:@" | "] UTF8String]);
 + return bindings;
 +}
@@ -114,7 +114,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 + @try {answer=[apple respondsToSelector:get]?((NSArray *(*)(id,SEL))objc_msgSend)(apple,get):nil;}
 + @catch(NSException *e){NBLOG(@"native-metal: arguments of %@ threw %@",self.name,e.reason);return nil;}
 + if(!answer.count && self.functionType==(MTLFunctionType)5)answer=nbCoreImageArguments(self,nullptr)?:answer;
-+ if(logToStderr())fprintf(stderr,"%s: native-metal: arguments of %s (type %lu, library %zu bytes): %s %lu\n",getprogname(),
++ if(getenv("NMB_LOG_CI"))fprintf(stderr,"%s: native-metal: arguments of %s (type %lu, library %zu bytes): %s %lu\n",getprogname(),
 +                          self.name.UTF8String?:"?",(unsigned long)self.functionType,self.library.length,apple?object_getClassName(apple):"no Metal function",
 +                          (unsigned long)answer.count);
 + return answer;
