@@ -49,7 +49,8 @@ int main(void) {
         if (!storeClass || !streamClass) { put(@"no OSLogEventLiveStore/OSLogEventLiveStream"); return 1; }
         // diagnosticd applies the filter, so cameracaptured's start-up chatter from other subsystems does not crowd out the stream.
         NSPredicate *predicate = [NSPredicate predicateWithFormat:
-            @"eventType == logEvent AND (process IN {'unixnu-houjicamd', 'unixnu-houjicamtest', 'ContinuityCaptureAgent'} OR "
+            @"eventType == logEvent AND ((process IN {'unixnu-houjicamd', 'unixnu-houjicamtest', 'ContinuityCaptureAgent'} AND "
+            @"NOT subsystem IN {'com.apple.defaults', 'com.apple.CFBundle'}) OR "
             @"(process == 'cameracaptured' AND (subsystem BEGINSWITH 'com.apple.cameracapture' OR subsystem BEGINSWITH 'com.apple.cmio' "
             @"OR subsystem BEGINSWITH 'com.apple.CoreMediaIO' OR subsystem BEGINSWITH 'com.apple.coreimage' OR (subsystem BEGINSWITH 'com.apple.coremedia' AND NOT subsystem CONTAINS 'Memory'))))"];
         __block id stream = nil;
@@ -60,9 +61,10 @@ int main(void) {
             @catch (NSException *e) { put([NSString stringWithFormat:@"predicate refused: %@", e.reason]); }
             [stream setDroppedEventHandler:^(id dropped) { put([NSString stringWithFormat:@"(dropped events: %@)", dropped]); }];
             [stream setEventHandler:^(id event) {
-                // cameracaptured: errors and faults only (logType 0x10, 0x11). Its info and debug filled the 1 MiB before its first
-                // crash, and the console fetches the file slowly while the crash loop heats the phone. The others: everything.
-                if ([[event process] isEqualToString:@"cameracaptured"] && [event logType] < 0x10) return;
+                // cameracaptured: default, error and fault messages (logType 0, 0x10, 0x11), not info (1) or debug (2): those filled the
+                // 1 MiB before its first crash, and the console fetches the file slowly while the service runs the phone hot. The test
+                // client's CFPrefs and CFBundle debug lines are filtered out by the predicate (they made diagnosticd drop 756 events).
+                if ([[event process] isEqualToString:@"cameracaptured"] && ([event logType] == 1 || [event logType] == 2)) return;
                 NSString *message = [event composedMessage] ?: @"";
                 if (message.length > 400) message = [message substringToIndex:400];
                 put([NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
