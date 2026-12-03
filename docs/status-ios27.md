@@ -74,7 +74,12 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   bank 67), the sensor streamed (frame counter 35), but the CSID saw nothing: RX status, buffer done, byte counters 0, buffer all
   zero. That build enabled the PHY lanes with CTRL5 0x7f, without the clock lane (CLK_ENABLE is bit 7; data lanes are bit
   2 * position: 0xd5) and without the 209 us lane delays; ff2edfc fixes both and reports the CSID packet/ECC/CRC counters, the
-  captured short and long packets and the PHY status registers. Not yet run.
+  captured short and long packets and the PHY status registers. root562 (ff2edfc): **the CSID receives the frames**: 224 108
+  packets, 0 ECC and 0 CRC errors, long packet header DT 0x2b word count 0x13ec (5100 bytes = 4080 RAW10 pixels), RDI 0 status
+  0x00e11fd8 (SOF, EOF, epochs, RUP done; no error bit of the 880 masks), CSIPHY 1 version 0x40010000, CSID 0x30000004. The VFE lite
+  write master wrote nothing (buffer zero, no buf done). root564 (f16042a, both streams 0x800 and 0x820 routed, banks 67 and 66):
+  the same, and no SMMU global fault before or after, WM 0 enabled with the right address: the IFE lite issues no writes at all.
+  2d6203c dumps its top, bus and WM registers around the capture.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
@@ -174,6 +179,15 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     * 4` (a scalar `ushort` argument), with threadgroup barriers in uniform loops. Not yet known whether the translation stalls (for
     example a zero step) or runs correctly but far too slowly. The same boot also refused one compute pipeline for its threadgroup
     memory size (`Unsupported ThreadgroupMemorySize`); which one is not logged yet. Earlier boots' interleaved runs (root559) are void.
+  - **Cause and fix of the hang** (gpu68 logs the MPS min/max filter dispatches; root563): MPS passed `stride_size` 0xffffff80 (-128)
+    and set 0 bytes of threadgroup memory. It sizes that storage from the private `maxComputeThreadgroupMemory`, which the runtime
+    leaves unanswered (Metal's 65536 is twice the public length on Apple's GPUs) and the plugin answered 0; 0 / 4 - 128 is the stride,
+    and the outer loop, which subtracts it until nothing is left, never ended. `adrenometal-zzzzzzzzzzzzzz-tg-memory.patch` answers
+    the public `maxThreadgroupMemoryLength` (32768) instead. root565 (gpu69, seed leanlc100, cameracaptured on): **0 GPU hangs** at 158
+    s and 208 s (3-4 by then before), the filters get 8192 bytes and strides 0x380-0x780, peak 64 C. Still open: cameracaptured
+    aborts once with `[MPSImageAreaMax apply...] source may not be nil` after the first (horizontal) pass of an area max, and
+    `H13FastBayerProc::generateImbMapPerThreadgroup` is refused (33408 bytes of threadgroup memory, 32768 available); houjicamtest
+    got 0 frames in 20 s.
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).
