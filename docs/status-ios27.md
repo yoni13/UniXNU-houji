@@ -99,6 +99,32 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   status RDI 0 SOF and EOF (0xc), CSID buf done for lite RDI 0, WM 0's address status advanced, 576 990 non-zero bytes in the first
   MiB, the first pixels 0x3ff (the colour bars' first bar is white), the last row white too; no SMMU fault, 0.65 s from RDI start to
   buf done (the sensor's first frame). 10cba07 samples each of the 8 bars on rows 0-3 for both line pitches.
+  **root576: the frame is the S5KJN1 colour bars, exact**: with a 5104-byte line pitch (16-byte aligned) rows 0/2 and 1/3 agree; row
+  0 even/odd columns are G and R, row 1 even/odd B and G (GRBG), each 0x3ff or 0 across the 8 bars as white, yellow, cyan, green,
+  magenta, red, blue, black need. FRAME_INCR is now 0 (with the frame size, a second frame went 15.7 MB past the 16 MiB buffer).
+- **Streaming and the frames service** (027b8af..cde084e): `camera capture`'s path alternates the write master between two 16 MiB
+  buffers (address and register update after each buf done, the finished buffer cleaned from the caches and published), polled with
+  1 ms sleeps. `package/HoujiCameraService.cpp`: a plain IOService named HoujiCameraFrames (IOUserClientClass
+  HoujiCameraFramesClient: start, state, stop, the two buffers mapped read only), published by the late display probe with `hcf=1`
+  (opt-in). houjicamd (d982495) opens it when its stream starts and converts the newest frame (16:9 crop, one GRBG quad an output
+  pixel, BT.601) into its 1280x720 420v buffers, synthetic bars without it. root580/581/582: "HOUJI CAMERA FRAMES: service
+  published"; no client has started the stream yet (the session does not run, below).
+  - **Prelink budget**: the native __DATA_CONST (vtables, metaclasses, pointer tables) must end within its pages: with the stream code
+    and two new classes it was 248 bytes over, the local prelink failed (`ValueError: Native __LASTDATA_CONST ... overlaps a retained
+    segment`) and the chain packed a stale kernel anyway (root578: hung at the bootloader's "exiting boot services"; root579: 55 MB
+    image refused). Fixed by the plain IOService (one vtable less) and a mutable dispatch table: 0x578 bytes left. Chains now stop
+    when mac.sh fails, prelink included.
+  - **The phone's bootloader then refused every image** ("Failed to load/authenticate boot image: Load Error"), root577's known good
+    one too, and recovery did not start, across bootloader restarts, a power cycle and a cable change. With the user's explicit
+    go-ahead, the stock OS3.0.303.0.WNCTWXM `vendor_boot`, `dtbo` and `boot` (private/stock-boot) were flashed to slot a; root577
+    booted at once. Likely the corrupt root578 kernel wrote over vendor_boot/dtbo (not proven).
+- **iOS client admission**: cameracaptured interrupts a daemon's session with VideoDeviceNotAvailableInBackground (reason 1, root577)
+  unless the client is on CMCapture's allow-list (`-[FigCaptureClientApplicationStateMonitorClient _setUpClientInfoWithAuditToken:]`:
+  a non-standard client whose identifier is in the set built at 0x1b0953608 (fatool, dockaccessoryd, nearbyd, CheckerBoard ...) is
+  client type 6, else 7 = background). The identifier is the **code-signing identifier** (an Info.plist identifier and a launchd
+  label did not change it, root580/581). Test stand-in only: houjicamtest is signed and labelled `com.apple.fatool` (a factory tool
+  this image does not ship; build-camera-userspace.py checks no job has the label). root582: no interruption any more; the session
+  fails to start with AVFoundation -11800 / OSStatus -16401, not yet traced.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
