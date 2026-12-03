@@ -125,6 +125,13 @@ struct Rpmh {
         const unsigned m = qcom_rpmh_finish(&layout, 2, writes, 16);
         for (unsigned i = 0; i < m; ++i) rsc.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
     }
+    // A BCM vote (Linux bcm-voter BCM_TCS_CMD: commit bit 30, valid bit 29, x << 14, y); returns false if cmd-db has no such BCM.
+    bool bcm(const char *name, uint32_t x, uint32_t y) {
+        QcomRpmhResource r;
+        if (qcom_cmd_db_find(db, kCmdDbSize, name, &r)) return false;
+        send(r.address, (1u << 30) | (1u << 29) | ((x & 0x3fffu) << 14) | (y & 0x3fffu));
+        return true;
+    }
     bool ldo(const char *name, uint32_t mv, bool on, uint32_t mode = 7) {   // mode 7: LDO HPM; 6: BOB auto
         QcomRpmhResource r;
         if (qcom_cmd_db_find(db, kCmdDbSize, name, &r)) return false;
@@ -440,7 +447,7 @@ void captureTele(Rpmh &rpmh) {
     const Powered pw = powerUp(rpmh, kTeleCell);
     IOBufferMemoryDescriptor *md = nullptr;
     unsigned branchesOn = 0;
-    bool windows = false, gccAxi = false;
+    bool windows = false, gccAxi = false, mm1 = false;
     do {
         r[0] = 10;
         if (!pll0On()) {r[0] = -10; break;}
@@ -483,7 +490,11 @@ void captureTele(Rpmh &rpmh) {
         // CSIPHY supplies: the QRD gives CSIPHY 3/5 L2I 0.88 V and L3I 1.2 V (sm8650-qrd.dts); L1I and L3I are already up for the DSI and
         // USB PHYs. Houji's CSIPHY 0/1 pair is not in any reference, so L2I is raised too and, possibly shared, left on.
         const bool l2i = rpmh.ldo("ldoi2", 880, true);
-        IOLog("HOUJI CAMERA: ldoi2 %s\n", l2i ? "on" : "not in cmd-db");
+        // The camera's port into the multimedia NoC (qnm_camnoc_hf) is on BCM MM1, an enable BCM (mainline icc sm8650.c bcm_mm1,
+        // enable_mask BIT(0), with the other camera and video ports); the display votes only MM0, and nothing here votes MM1. The IFE
+        // lite started frame 1 and never wrote a byte (root570): its writes had no path. Enabled for the capture, withdrawn after.
+        mm1 = rpmh.bcm("MM1", 1, 1);
+        IOLog("HOUJI CAMERA: ldoi2 %s, BCM MM1 %s\n", l2i ? "on" : "not in cmd-db", mm1 ? "enabled" : "not in cmd-db");
         const bool wm = vfeWmStart(pa);
         csidConfigure();
         csiphy1Up();
@@ -545,6 +556,7 @@ void captureTele(Rpmh &rpmh) {
         r[0] = 20;
     } while (false);
     if (windows) {release(gCsiphy1); release(gCsidLite0); release(gVfeLite0);}
+    if (mm1) rpmh.bcm("MM1", 0, 0);
     for (unsigned i = branchesOn; i--;) {gCamcc.va[kCaptureBranches[i] / 4] &= ~1u; dsb();}
     if (gccAxi) {gGcc.va[kGccCameraHfAxi / 4] &= ~1u; dsb();}
     if (md) {md->complete(); md->release();}
