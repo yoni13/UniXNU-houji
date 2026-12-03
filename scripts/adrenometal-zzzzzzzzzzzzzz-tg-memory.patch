@@ -1,0 +1,18 @@
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -956,6 +956,14 @@
+     let d = &device.0;
+     let p = d.properties();
+     let none = || format!("the device has no answer for {selector}");
++    // houji: `maxComputeThreadgroupMemory` is the threadgroup memory a dispatch can use. The runtime has no answer (Metal's 65536 is
++    // twice the public length on Apple's GPUs), and unanswered it was 0: MPSImage sizes its min/max filters' threadgroup storage from
++    // it, set 0 bytes and a stride_size of 0 / 4 - 128, and MinFilter2HRadiusAboveLogCutoff's outer loop (which subtracts that stride
++    // until nothing is left) never ended: cameracaptured's start-up prewarm hung the GPU every ~15 s (root560, root563). Here every
++    // byte of it is the public `maxThreadgroupMemoryLength`.
++    if selector == "maxComputeThreadgroupMemory" {
++        return Ok(p.max_threadgroup_memory_length);
++    }
+     if let Some(c) = PrivateCount::ALL.into_iter().find(|c| c.selector() == selector) {
+         return device.private().count(c).value().ok_or_else(none);
+     }
