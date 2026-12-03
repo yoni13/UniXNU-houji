@@ -312,11 +312,12 @@ void streamTele(Rpmh &rpmh) {
 // the mode's 560.64 Mpixel/s (s5kjn1_freq_to_pixel_rate of its 700 MHz link) at 10 bits on 4 lanes is 1401.6 Mbit/s a lane, so the
 // settle count (csiphy_settle_cnt_calc, 400 MHz PHY timer) is (85000 + 6 * 714) / 2500 - 6 = 29.
 constexpr uint64_t kCsiphy1 = 0x0ace6000, kCsidLite0 = 0x0accb000, kVfeLite0 = 0x0accc000;
+constexpr uint64_t kCpasTop = 0x0ac13000;   // the handset's qcom,cam-cpas node: cam_cpas_top (cam_camnoc 0xac19000, cam_cesta 0xadd7000)
 constexpr uint16_t kCameraStream = 0x800;
 constexpr unsigned kSettleCount = 29, kWidth = 4080, kHeight = 3072;
 constexpr uint64_t kStride = (kWidth * 10 / 8 + 15) & ~15ull;   // 5104: MIPI RAW10 rows, 16-byte aligned as vfe_wm_start does
 constexpr uint64_t kCaptureBytes = 1ull << 24;
-Window gCsiphy1, gCsidLite0, gVfeLite0;
+Window gCsiphy1, gCsidLite0, gVfeLite0, gCpasTop;
 volatile int32_t gCaptureResult[8];   // [0] stage, [1] CSID/PHY versions, [2] RX status, [3] buf done, [4..5] byte counters, [6] sum
 
 // camcc PLL0 (Lucid OLE at camcc + 0; cam_cc_pll0_config, clk_lucid_ole_pll_configure): L 0x3e and alpha 0x8000 on the crystal, 1200
@@ -440,6 +441,23 @@ void cleanInvalidate(const void *va, uint64_t bytes) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+// The CAMNOC's Q-channel (vendor cpastop_v880_100.h qchannel_ctrl 0x5c, qchannel_status 0x60 of the CPAS top;
+// cam_cpastop_qchannel_handshake): at power on QACCEPTN (status bit 0) must be 1; if it is not, ctrl 1 forces the channel on. A
+// quiesced CAMNOC passes no transaction and raises no fault. The handshake needs the ICP clock (errata enable_icp_clk_for_qchannel;
+// cam_cc_icp_clk_src 0x131a4 at 400 MHz from PLL0 odd, cam_cc_icp_clk 0x131bc). Returns the ctrl value found, to restore after.
+uint32_t camnocQchannelOn() {
+    if (!mapWindow(gCpasTop, kCpasTop, 0x1000)) {IOLog("HOUJI CAMERA: CPAS top map failed\n"); return 0xffffffffu;}
+    volatile uint32_t *top = gCpasTop.va;
+    const bool icp = rcgSet(0x131a4, 3, 1) && branchOn(0x131bc);
+    const uint32_t ctrl = top[0x5c / 4], before = top[0x60 / 4];
+    bool accepted = (before & 1u) != 0;
+    if (!accepted) {top[0x5c / 4] = 1u; dsb(); accepted = waitBits(&top[0x60 / 4], 1u, true, 10000);}
+    IOLog("HOUJI CAMERA: CPAS top version %08x caps %08x %08x, ICP clock %s, Q-channel ctrl %08x status %08x -> ctrl %08x status %08x (%s)\n",
+          (unsigned)top[0], (unsigned)top[0x8 / 4], (unsigned)top[0xdc / 4], icp ? "on" : "NOT on", ctrl, before, (unsigned)top[0x5c / 4],
+          (unsigned)top[0x60 / 4], accepted ? "accepted" : "NOT accepted");
+    gCamcc.va[0x131bc / 4] &= ~1u; dsb();
+    return ctrl;
+}
 void captureTele(Rpmh &rpmh) {
     volatile int32_t *r = gCaptureResult;
     for (unsigned i = 0; i < 8; ++i) r[i] = 0;
@@ -448,6 +466,7 @@ void captureTele(Rpmh &rpmh) {
     IOBufferMemoryDescriptor *md = nullptr;
     unsigned branchesOn = 0;
     bool windows = false, gccAxi = false, mm1 = false;
+    uint32_t qctrl = 0xffffffffu;
     do {
         r[0] = 10;
         if (!pll0On()) {r[0] = -10; break;}
@@ -464,6 +483,7 @@ void captureTele(Rpmh &rpmh) {
             r[0] = -13; break;
         }
         windows = true;
+        qctrl = camnocQchannelOn();
         r[0] = 14;
         md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, (IOOptionBits)kIODirectionInOut |
                                                               (IOOptionBits)kIOMemoryPhysicallyContiguous, kCaptureBytes, 0xfffffffffffff000ull);
@@ -555,6 +575,8 @@ void captureTele(Rpmh &rpmh) {
               px[0], px[1], px[2], px[3], px[4], px[5], px[6], px[7], last[0], last[1], last[2], last[3]);
         r[0] = 20;
     } while (false);
+    if (qctrl != 0xffffffffu && gCpasTop.va) {gCpasTop.va[0x5c / 4] = qctrl; dsb();}
+    if (gCpasTop.va) release(gCpasTop);
     if (windows) {release(gCsiphy1); release(gCsidLite0); release(gVfeLite0);}
     if (mm1) rpmh.bcm("MM1", 0, 0);
     for (unsigned i = branchesOn; i--;) {gCamcc.va[kCaptureBranches[i] / 4] &= ~1u; dsb();}
