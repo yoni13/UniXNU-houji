@@ -3,13 +3,31 @@
 // as capture sources (FigCaptureCMIOExtensionSessionDeviceDelegate); providers are launchd daemons announced through the launch event
 // com.apple.cmio.registerassistantservice.system-extensions.matching with their CMIOExtensionBundleIdentifier, and name their mach
 // service in the embedded Info.plist (CMIOExtension / CMIOExtensionMachServiceName), as ContinuityCaptureAgent on 24B156 does.
-// Stage A1: one device, one 1280x720 420v stream at 30 frames a second of synthetic colour bars with a moving bar. The frames from the
-// kernel's camera path replace the synthetic ones once it delivers them. Log: /private/var/tmp/houjicamd.log.
+// One device, one 1280x720 420v stream at 30 frames a second. Stage A2: the frames are the tele camera's, from the kernel's
+// HoujiCameraFrames user client (package/HoujiCameraService.cpp: 4080x3072 RAW10 GRBG, 5104 bytes a line, two read-only buffers);
+// a 16:9 crop, one 2x2 Bayer quad an output pixel, BT.601 video range. Without the service, or until its first frame, synthetic
+// colour bars with a moving bar (stage A1). Log: /private/var/tmp/houjicamd.log.
 #import <Foundation/Foundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreMediaIO/CMIOExtension.h>
 #include <mach/mach_time.h>
+#include <mach/mach.h>
+// IOKit.framework is in the iPhoneOS SDK without its headers: the few calls used here.
+typedef mach_port_t io_object_t;
+typedef io_object_t io_service_t, io_connect_t;
+extern const mach_port_t kIOMainPortDefault;
+CFMutableDictionaryRef IOServiceMatching(const char *name);
+io_service_t IOServiceGetMatchingService(mach_port_t mainPort, CFDictionaryRef matching);
+kern_return_t IOServiceOpen(io_service_t service, task_port_t owningTask, uint32_t type, io_connect_t *connect);
+kern_return_t IOServiceClose(io_connect_t connect);
+kern_return_t IOObjectRelease(io_object_t object);
+kern_return_t IOConnectCallScalarMethod(mach_port_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt,
+                                        uint64_t *output, uint32_t *outputCnt);
+kern_return_t IOConnectMapMemory64(io_connect_t connect, uint32_t memoryType, task_port_t intoTask, mach_vm_address_t *atAddress,
+                                   mach_vm_size_t *ofSize, uint32_t options);
+kern_return_t IOConnectUnmapMemory64(io_connect_t connect, uint32_t memoryType, task_port_t fromTask, mach_vm_address_t atAddress);
+enum { kHCAnywhere = 1 };
 // Exported by the iOS 27 CoreMediaIO (CoreMediaIO.tbd) but not declared in the macOS SDK headers.
 FOUNDATION_EXTERN CMIOExtensionProperty const CMIOExtensionPropertyDeviceManufacturer;
 #include <stdarg.h>
@@ -45,6 +63,9 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     dispatch_source_t _timer;
     dispatch_queue_t _queue;
     uint64_t _frame;
+    io_connect_t _connect;              // the kernel's frames, 0 without them
+    mach_vm_address_t _raw[2];
+    uint64_t _rawWidth, _rawHeight, _rawPitch, _lastSeq, _camera;
 }
 - (instancetype)init {
     if (!(self = [super init])) return nil;
@@ -101,13 +122,76 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     }
     CVPixelBufferUnlockBaseAddress(buffer, 0);
 }
+// The kernel's stream: open the service, start it, map both buffers. Leaves _connect 0 when anything fails (synthetic frames then).
+- (void)openCamera {
+    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("HoujiCameraFrames"));
+    if (!service) { logf_("no HoujiCameraFrames service"); return; }
+    kern_return_t kr = IOServiceOpen(service, mach_task_self(), 0, &_connect);
+    IOObjectRelease(service);
+    if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames open: 0x%x", kr); _connect = 0; return; }
+    uint64_t out[4] = {}; uint32_t n = 4;
+    kr = IOConnectCallScalarMethod(_connect, 0, NULL, 0, out, &n);
+    if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames start: 0x%x", kr); IOServiceClose(_connect); _connect = 0; return; }
+    _rawWidth = out[0]; _rawHeight = out[1]; _rawPitch = out[2];
+    for (uint32_t i = 0; i < 2; ++i) {
+        mach_vm_size_t size = 0;
+        kr = IOConnectMapMemory64(_connect, i, mach_task_self(), &_raw[i], &size, kHCAnywhere);
+        if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames map %u: 0x%x", i, kr); [self closeCamera]; return; }
+    }
+    _lastSeq = 0;
+    logf_("camera stream %llux%llu pitch %llu", (unsigned long long)_rawWidth, (unsigned long long)_rawHeight, (unsigned long long)_rawPitch);
+}
+- (void)closeCamera {
+    if (!_connect) return;
+    IOConnectCallScalarMethod(_connect, 2, NULL, 0, NULL, NULL);
+    for (uint32_t i = 0; i < 2; ++i) if (_raw[i]) { IOConnectUnmapMemory64(_connect, i, mach_task_self(), _raw[i]); _raw[i] = 0; }
+    IOServiceClose(_connect);
+    _connect = 0;
+    logf_("camera stream closed after %llu camera frames", (unsigned long long)_camera);
+}
+// The newest kernel frame into the 420v buffer: false when there is none (yet).
+- (BOOL)fillFromCamera:(CVPixelBufferRef)buffer {
+    if (!_connect) return NO;
+    uint64_t st[6] = {}; uint32_t n = 6;
+    if (IOConnectCallScalarMethod(_connect, 1, NULL, 0, st, &n) != KERN_SUCCESS || !st[0] || st[1] > 1 || !_raw[st[1]]) return NO;
+    _lastSeq = st[0];
+    const uint8_t *raw = (const uint8_t *)_raw[st[1]];
+    // 16:9 out of the 4:3 frame: the full width, the middle rows; output pixel (x, y) takes the GRBG quad at (sx, sy), both even.
+    const uint64_t rows = _rawWidth * kHeight / kWidth, top = ((_rawHeight - rows) / 2) & ~1ull;
+    // The 8 high bits of pixel x of a MIPI RAW10 line: byte (x / 4) * 5 + x % 4.
+    #define HC_PX(line, x) ((line)[((x) >> 2) * 5 + ((x) & 3)])
+    CVPixelBufferLockBaseAddress(buffer, 0);
+    uint8_t *yp = CVPixelBufferGetBaseAddressOfPlane(buffer, 0), *uvp = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
+    const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
+    static uint16_t sxs[kWidth];
+    for (unsigned x = 0; x < kWidth; ++x) sxs[x] = (uint16_t)((x * _rawWidth / kWidth) & ~1u);
+    for (unsigned y = 0; y < kHeight; ++y) {
+        const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
+        const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
+        uint8_t *yr = yp + y * ys, *uvr = uvp + (y / 2) * uvs;
+        for (unsigned x = 0; x < kWidth; ++x) {
+            const unsigned sx = sxs[x];
+            const int g = (HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1, r = HC_PX(l0, sx + 1), b = HC_PX(l1, sx);
+            yr[x] = (uint8_t)(16 + ((66 * r + 129 * g + 25 * b + 128) >> 8));
+            if (!(y & 1) && !(x & 1)) {
+                uvr[x] = (uint8_t)(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));
+                uvr[x + 1] = (uint8_t)(128 + ((112 * r - 94 * g - 18 * b + 128) >> 8));
+            }
+        }
+    }
+    #undef HC_PX
+    CVPixelBufferUnlockBaseAddress(buffer, 0);
+    if (_camera++ % 300 == 0) logf_("camera frame %llu (kernel sequence %llu, buffer %llu)", (unsigned long long)_camera,
+                                     (unsigned long long)st[0], (unsigned long long)st[1]);
+    return YES;
+}
 - (void)emit {
     CVPixelBufferRef buffer = NULL;
     if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &buffer) != kCVReturnSuccess || !buffer) {
         if (_frame % 30 == 0) logf_("no pixel buffer");
         ++_frame; return;
     }
-    [self fill:buffer];
+    if (![self fillFromCamera:buffer]) [self fill:buffer];
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     CMSampleTimingInfo timing = {CMTimeMake(1, kFps), CMTimeMake((int64_t)now, 1000000000), kCMTimeInvalid};
     CMSampleBufferRef sample = NULL;
@@ -122,6 +206,7 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 }
 - (BOOL)startStreamAndReturnError:(NSError **)outError {
     logf_("start stream");
+    dispatch_sync(_queue, ^{ [self openCamera]; });
     _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
     dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / kFps, NSEC_PER_MSEC);
     __weak HCStreamSource *weakSelf = self;
@@ -132,6 +217,7 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 - (BOOL)stopStreamAndReturnError:(NSError **)outError {
     logf_("stop stream after %llu frames", (unsigned long long)_frame);
     if (_timer) { dispatch_source_cancel(_timer); _timer = nil; }
+    dispatch_sync(_queue, ^{ [self closeCamera]; });
     return YES;
 }
 @end
