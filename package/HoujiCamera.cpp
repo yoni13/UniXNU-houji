@@ -425,7 +425,9 @@ volatile uint32_t &vfe(uint32_t off) {return gVfeLite0.va[off / 4];}
 constexpr uint32_t kWm0 = 0x400;
 bool vfeWmStart(uint64_t pa) {
     vfe(0x208) = 0x7ffffffu; vfe(0x2dc) = 0u; dsb();                           // CGC override, test bus off
-    vfe(kWm0 + 0x08) = (uint32_t)((kStride * kHeight) >> 8);                   // FRAME_INCR
+    // FRAME_INCR 0: a frame the address update did not move lands on the same buffer again. With the frame's size here (mainline's
+    // value) a second frame went to the address plus 15.7 MB, past the end of the 16 MiB buffer.
+    vfe(kWm0 + 0x08) = 0u;                                                       // FRAME_INCR
     vfe(kWm0 + 0x0c) = 0xffffu; vfe(kWm0 + 0x14) = 0xffffu; vfe(kWm0 + 0x18) = 0u;   // IMAGE_CFG_0/2 defaults, packer: as received
     vfe(kWm0 + 0x38) = 0u; vfe(kWm0 + 0x3c) = 1u; vfe(kWm0 + 0x30) = 0u; vfe(kWm0 + 0x34) = 1u;   // frame drop, IRQ subsample
     vfe(kWm0 + 0x60) = 1u; vfe(kWm0 + 0x64) = 0xffffffffu;                      // MMU prefetch
@@ -464,8 +466,30 @@ uint32_t camnocQchannelOn() {
     gCamcc.va[0x131bc / 4] &= ~1u; dsb();
     return ctrl;
 }
+void streamLoop(uint8_t *const va[2], const uint64_t pa[2]) {
+    unsigned cur = 0, idle = 0;
+    gStreamSeq = 0; gStreamTimeouts = 0;
+    while (gStreamRun && idle < 25) {
+        bool frame = false;   // slept, not spun: a spinning poll would hold a core for most of every 33 ms frame
+        for (unsigned ms = 0; ms < 200 && !(frame = (csid(0x8c) & (1u << 1)) != 0); ++ms) IOSleep(1);
+        if (!frame) {++idle; ++gStreamTimeouts; continue;}
+        idle = 0;
+        csid(0x94) = 2u; csid(0x14) = 1u; dsb();                     // buf done RDI 0 cleared
+        const unsigned done = cur;
+        cur ^= 1u;
+        vfe(kWm0 + 0x04) = (uint32_t)(pa[cur] >> 8); dsb();
+        csid(0x18) = (1u << 4) | (1u << 20); dsb();                  // RUP/AUP: the next frame goes to the other buffer
+        cleanInvalidate(va[done], kStride * kHeight);                // the client's mapping reads memory, not stale lines
+        gStreamLatest = done;
+        gStreamSeq = gStreamSeq + 1;
+    }
+    IOLog("HOUJI CAMERA STREAM: stopped after %llu frames (%s), %llu empty polls\n", (unsigned long long)gStreamSeq,
+          gStreamRun ? "no frame for 5 s" : "asked", (unsigned long long)gStreamTimeouts);
+    gStreamRun = false;
+}
 void captureTele(Rpmh &rpmh) {
     volatile int32_t *r = gCaptureResult;
+    IOBufferMemoryDescriptor *const *streamMd = gStreamRun ? gStreamMd : nullptr;
     for (unsigned i = 0; i < 8; ++i) r[i] = 0;
     gStreamVariant = 2;   // 24 MHz MCLK: the mode table's EXTCLK and PLLs as written
     const Powered pw = powerUp(rpmh, kTeleCell);
@@ -496,11 +520,19 @@ void captureTele(Rpmh &rpmh) {
         windows = true;
         qctrl = camnocQchannelOn();
         r[0] = 14;
-        md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, (IOOptionBits)kIODirectionInOut |
-                                                              (IOOptionBits)kIOMemoryPhysicallyContiguous, kCaptureBytes, 0xfffffffffffff000ull);
-        if (!md || md->prepare() != kIOReturnSuccess) {r[0] = -14; break;}
-        uint8_t *va = static_cast<uint8_t *>(md->getBytesNoCopy());
-        const uint64_t pa = md->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+        uint8_t *vas[2] = {}; uint64_t pas[2] = {};
+        if (streamMd) {
+            for (unsigned i = 0; i < 2; ++i) {vas[i] = static_cast<uint8_t *>(streamMd[i]->getBytesNoCopy());
+                                              pas[i] = streamMd[i]->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);}
+        } else {
+            md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, (IOOptionBits)kIODirectionInOut |
+                                                                  (IOOptionBits)kIOMemoryPhysicallyContiguous, kCaptureBytes, 0xfffffffffffff000ull);
+            if (!md || md->prepare() != kIOReturnSuccess) {r[0] = -14; break;}
+            vas[0] = static_cast<uint8_t *>(md->getBytesNoCopy());
+            pas[0] = md->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+        }
+        uint8_t *va = vas[0];
+        const uint64_t pa = pas[0];
         memset(va, 0, kCaptureBytes);
         cleanInvalidate(va, kCaptureBytes);
         // Both streams of the binding's <0x800 0x20> (0x800 and 0x820): which of them the IFE lite writes on is not in any reference.
@@ -550,7 +582,8 @@ void captureTele(Rpmh &rpmh) {
         sensorProgram(failed);
         r[0] = 18;
         write16(kTeleAddr, 0x0100, 0x01, 1);
-        const bool done = waitBits(&csid(0x8c), 1u << 1, true, 500000);
+        if (streamMd) {gStreamStarted = gStreamStarted + 1; streamLoop(vas, pas);}
+        const bool done = streamMd ? gStreamSeq != 0 : waitBits(&csid(0x8c), 1u << 1, true, 500000);
         const bool rup = csid(0xec) & (1u << 23);
         const int frames = read16(kTeleAddr, 0x0005);
         uint32_t phy[11];
@@ -613,6 +646,14 @@ void captureTele(Rpmh &rpmh) {
 }
 volatile bool gCaptureRequest;   // "camera capture"
 
+// Stage 4, streaming for the HoujiCameraFrames user client (HoujiCameraService.cpp): the same path, the write master alternating
+// between two 16 MiB buffers. At each buf done the finished buffer is published (sequence, index) and the other one is put in
+// IMAGE_ADDR with an address and register update (CSID RUP/AUP, RDI 0), latched at the next frame start inside the vertical blanking
+// (VTS 4288 for 3072 lines: about 9 ms). Runs until stopped or 25 polls of 200 ms see no frame.
+IOBufferMemoryDescriptor *gStreamMd[2];
+volatile bool gStreamRun;
+volatile uint64_t gStreamSeq, gStreamLatest, gStreamTimeouts, gStreamStarted;
+
 void cameraThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "houji-camera");
     for (unsigned i = 1; i < 10; ++i) cs[i] = 0;
@@ -657,6 +698,25 @@ void cameraThread(void *, wait_result_t) {
     cs[0] = 7;
 }
 }  // namespace
+
+// HoujiCameraService.cpp: start streaming into the two buffers (each 16 MiB, physically contiguous, prepared), stop, and the state:
+// [0] sequence of the latest frame, [1] its buffer index, [2] running, [3] empty polls, [4] stage of the capture, [5] starts.
+extern "C" int houji_camera_stream_start(IOBufferMemoryDescriptor *buffers[2]) {
+    if (gStreamRun || (native_camera_stats[0] > 0 && native_camera_stats[0] != 7)) return -16;   // EBUSY
+    gStreamMd[0] = buffers[0]; gStreamMd[1] = buffers[1];
+    gStreamRun = true;
+    gStreamRequest = false; gCaptureRequest = true;
+    if (!native_camera_stats[0]) native_camera_stats[0] = 7;
+    thread_t t = nullptr;
+    if (kernel_thread_start(cameraThread, nullptr, &t) != KERN_SUCCESS) {gStreamRun = false; return -12;}
+    thread_deallocate(t);
+    return 0;
+}
+extern "C" void houji_camera_stream_stop(void) {gStreamRun = false;}
+extern "C" void houji_camera_stream_state(uint64_t out[6]) {
+    out[0] = gStreamSeq; out[1] = gStreamLatest; out[2] = gStreamRun; out[3] = gStreamTimeouts; out[4] = (uint64_t)(int64_t)gCaptureResult[0];
+    out[5] = gStreamStarted;
+}
 
 extern "C" void houji_camera_report(void) {
     const volatile int32_t *s = native_camera_stats;

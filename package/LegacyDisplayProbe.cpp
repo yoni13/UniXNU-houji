@@ -552,6 +552,7 @@ extern void native_keystore_probe(void);
 extern void native_hid_input_probe(void);
 extern void houji_touch_start(void);
 extern void houji_buttons_start(void);
+extern void houji_camera_frames_publish(void);
 extern "C" void sheng_gpu_pool_probe(void);
 extern "C" void sheng_gpu_power_probe(void);
 extern "C" void sheng_wifi_probe(void);
@@ -759,6 +760,7 @@ void native_legacy_display_late_probe(void) {
     native_hid_input_probe();
     houji_touch_start();   // HoujiTouch.cpp: the S3910 touch screen (houji_touch=1)
     houji_buttons_start(); // HoujiButtons.cpp: power and volume keys (houji_buttons=1)
+    houji_camera_frames_publish();   // HoujiCameraService.cpp: the camera frames service, inert until a client starts it
     houji_battery_probe(); // cumulative opt-in battery=1..5; returns immediately without it
     // The Adreno 750 (GpuPowerProbe.cpp, sheng's staged bring-up with the houji board deltas): only with gpu-power=<1..9>.
     {unsigned gpu = 0; if (PE_parse_boot_argn("gpu-power", &gpu, sizeof gpu) && gpu) {sheng_gpu_pool_probe(); sheng_gpu_power_probe();}}

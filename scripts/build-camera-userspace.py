@@ -84,7 +84,7 @@ def main():
     daemon_ent.write_bytes(plistlib.dumps({
         "com.apple.private.cmio.extension.configuration": True,
         "com.apple.private.security.no-container": True,
-        "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
+        "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient", "HoujiCameraFramesClient"]}))
     test_ent = out / "work/houjicamtest.entitlements"
     test_ent.write_bytes(plistlib.dumps({
         "com.apple.private.security.no-container": True,
@@ -98,7 +98,16 @@ def main():
         "com.apple.private.avfoundation.background-camera-access": True,
         "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
     daemon_hash = build(camera / "houjicamd.m", out / "bin/unixnu-houjicamd", include, info, daemon_ent, LABEL)
-    test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, None, test_ent, TEST_LABEL)
+    # cameracaptured lets a non-standard (daemon) capture client run unless its bundle identifier is on CMCapture's allow-list
+    # (-[FigCaptureClientApplicationStateMonitorClient _setUpClientInfoWithAuditToken:], the set of internal daemons: fatool,
+    # dockaccessoryd, nearbyd, CheckerBoard ...); otherwise client type 7, and the session is interrupted with
+    # VideoDeviceNotAvailableInBackground (root577). The test client takes the factory tool's identifier, which this image does not
+    # ship; a bring-up stand-in, not a fix for real apps.
+    test_info = out / "work/houjicamtest-Info.plist"
+    test_info.write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "com.apple.fatool", "CFBundleExecutable": "unixnu-houjicamtest", "CFBundleName": "houjicamtest",
+        "CFBundleInfoDictionaryVersion": "6.0", "CFBundleVersion": "1"}))
+    test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, test_info, test_ent, TEST_LABEL)
     log_ent = out / "work/houjilog.entitlements"
     log_ent.write_bytes(plistlib.dumps({
         "com.apple.private.logging.stream": True, "com.apple.private.security.no-container": True}))
