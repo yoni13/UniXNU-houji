@@ -1,0 +1,116 @@
+diff --git a/crates/metal2vulkan/src/library/function.rs b/crates/metal2vulkan/src/library/function.rs
+--- a/crates/metal2vulkan/src/library/function.rs
++++ b/crates/metal2vulkan/src/library/function.rs
+@@ -85,6 +85,29 @@
+     source: EntrySource,
+ }
+ 
++/// houji: [`Function::core_image_kernel`]'s answer.
++#[non_exhaustive]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct CoreImageKernelInfo {
++    /// One per LLVM parameter, in parameter order.
++    pub params: Vec<CoreImageParameterInfo>,
++    /// The return value's `air.arg_type_name`: `None` for a `void` kernel or one without it.
++    pub output_type: Option<String>,
++}
++
++/// houji: one Core Image kernel parameter: the name of its `air.ci_<role>` (`Builtin`, `Matrix`,
++/// `Texture`, `Sampler`, `Pointer`, ...), its `air.arg_type_name` and its `air.arg_name`.
++#[non_exhaustive]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct CoreImageParameterInfo {
++    /// The role's name.
++    pub role: String,
++    /// `air.arg_type_name`.
++    pub type_name: Option<String>,
++    /// `air.arg_name`.
++    pub name: Option<String>,
++}
++
+ /// Where an entry's AIR comes from, with what its compile needs besides the bitcode.
+ #[derive(Debug, PartialEq, Eq)]
+ enum EntrySource {
+@@ -495,6 +518,50 @@
+         crate::reflection::function_reflection(self, &mut m).map(Some)
+     }
+ 
++    /// houji: a Core Image kernel's parameters as its AIR metadata (`!air.ci`) states them, in
++    /// parameter order, with its return type's name: what the frontend answers for
++    /// `-[MTLFunction arguments]` of a visible Core Image kernel, whose arguments Metal gets only
++    /// from the GPU vendor's compiler (Core Image compares them with its kernel source's). `None`
++    /// when the function's module declares no Core Image kernel of its name (one that declares a
++    /// single kernel answers that one). It decodes the function's AIR under `budget`.
++    pub fn core_image_kernel(&self, budget: &Budget) -> Result<Option<CoreImageKernelInfo>, Error> {
++        let e = self.entry()?;
++        let bitcode = self
++            .library
++            .bytes()
++            .get(e.bitcode.clone())
++            .ok_or_else(|| invariant("a function's bitcode outside its library"))?;
++        let mut m = Meter::new(budget);
++        crate::pipeline::compile::guarded(|| {
++            let decoded = crate::air::decode(bitcode, &mut m)?;
++            let kernels = &decoded.abi.core_image_kernels;
++            let kernel = kernels
++                .iter()
++                .find(|k| k.name.to_string() == e.name)
++                .or(if kernels.len() == 1 { kernels.first() } else { None });
++            Ok(kernel.map(|k| CoreImageKernelInfo {
++                params: k
++                    .params
++                    .iter()
++                    .map(|p| CoreImageParameterInfo {
++                        role: format!("{:?}", p.role)
++                            .split(|c: char| !c.is_alphanumeric())
++                            .next()
++                            .unwrap_or_default()
++                            .to_string(),
++                        type_name: p.type_name.as_ref().map(ToString::to_string),
++                        name: p.name.as_ref().map(ToString::to_string),
++                    })
++                    .collect(),
++                output_type: k
++                    .output
++                    .as_ref()
++                    .and_then(|o| o.type_name.as_ref())
++                    .map(ToString::to_string),
++            }))
++        })
++    }
++
+     /// What `MTLFunction` states about the function beyond its name and bindings (the rules are
+     /// [`FunctionProperties`]'): its `functionType`, `patchType`, `patchControlPointCount`,
+     /// `vertexAttributes` and `stageInputAttributes`. A metallib function answers from its
+diff --git a/crates/metal2vulkan/src/library/mod.rs b/crates/metal2vulkan/src/library/mod.rs
+--- a/crates/metal2vulkan/src/library/mod.rs
++++ b/crates/metal2vulkan/src/library/mod.rs
+@@ -43,3 +43,5 @@
+     Function, FunctionConstant, FunctionConstantValue, FunctionConstantValues, FunctionInfo,
+     FunctionStage, Library, LibraryType,
+ };
++// houji: a visible Core Image kernel's parameters, for the frontend's `-arguments`.
++pub use function::{CoreImageKernelInfo, CoreImageParameterInfo};
+diff --git a/crates/metal2vulkan-runtime/src/library.rs b/crates/metal2vulkan-runtime/src/library.rs
+--- a/crates/metal2vulkan-runtime/src/library.rs
++++ b/crates/metal2vulkan-runtime/src/library.rs
+@@ -399,6 +399,19 @@
+         })
+     }
+ 
++    /// houji: [`Function::core_image_kernel`](metal2vulkan::library::Function::core_image_kernel)
++    /// of the function named `name`, under the standard budget: a visible Core Image kernel's
++    /// parameters, which Metal gets only from the GPU vendor's compiler.
++    pub fn core_image_kernel(
++        &self,
++        name: &str,
++    ) -> Result<Option<metal2vulkan::library::CoreImageKernelInfo>, Error> {
++        let function = self.library.function(name).map_err(device_error)?;
++        function
++            .core_image_kernel(&Budget::standard())
++            .map_err(device_error)
++    }
++
+     /// How many of its functions' reflections the library has derived (`tests::derived_once`).
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn reflections_derived(&self) -> u32 {

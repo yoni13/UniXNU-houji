@@ -9,7 +9,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   return [NSMethodSignature signatureWithObjCTypes:"@@:"];
  }
  // The objects declare their Metal protocols, so a selector they lack can come with the protocol's own signature: a void method takes
-@@ -1622,6 +1623,53 @@
+@@ -1622,6 +1623,117 @@
  - (MTLFunctionOptions)options {return MTLFunctionOptionNone;}
  - (MTLPatchType)patchType {return _handle?(MTLPatchType)nmb_function_patch_type(_handle):MTLPatchTypeNone;}
  - (NSInteger)patchControlPointCount {return _handle?(NSInteger)nmb_function_patch_control_point_count(_handle):0;}
@@ -44,11 +44,73 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +  return apple;
 + }
 +}
++// A visible Core Image kernel (PortraitFilters' _pf_highKey, houji root524-529): Metal answers its arguments only from the GPU vendor's
++// compiler (a reflection-only compile; Metal's own function answers none), so here they come from its AIR metadata
++// (nmb_library_core_image_kernel: the return type's name, then each parameter's role, type name and name) as Metal's own reflection
++// objects, in the shape Metal states for Core Image's library kernels (ci_filters over 615 kernels, root532): a binding of type 18,
++// read-only, index 0, array length 1, whose type is an MTLTypeInternal of the data type (a texture 58, a sampler 59, a pointer 60), or
++// for a struct passed whole (coreimage::sampler, coreimage::destination) an MTLStructTypeInternal of its name.
++static NSUInteger nbDataTypeNamed(NSString *name) {
++ static NSDictionary<NSString *,NSNumber *> *types;
++ static dispatch_once_t once;
++ dispatch_once(&once,^{
++  NSMutableDictionary *t=[NSMutableDictionary dictionary];
++  NSArray *bases=@[@[@"float",@3],@[@"half",@16],@[@"int",@29],@[@"uint",@33],@[@"short",@37],@[@"ushort",@41],@[@"char",@45],
++                   @[@"uchar",@49],@[@"bool",@53]];
++  for(NSArray *b in bases)for(int n=1;n<=4;n++)t[n==1?b[0]:[NSString stringWithFormat:@"%@%d",b[0],n]]=@([b[1] unsignedIntegerValue]+n-1);
++  for(int c=2;c<=4;c++)for(int r=2;r<=4;r++){
++   t[[NSString stringWithFormat:@"float%dx%d",c,r]]=@(7+(c-2)*3+(r-2));t[[NSString stringWithFormat:@"half%dx%d",c,r]]=@(20+(c-2)*3+(r-2));
++  }
++  types=t;
++ });
++ NSString *bare=[[name stringByReplacingOccurrencesOfString:@"metal::" withString:@""] stringByReplacingOccurrencesOfString:@"vec<" withString:@""];
++ return types[bare].unsignedIntegerValue;
++}
++static id nbTypeDescription(NSString *role,NSString *typeName) {
++ NSUInteger dataType=[role isEqualToString:@"Texture"]?58:[role isEqualToString:@"Sampler"]?59:[role isEqualToString:@"Pointer"]?60:nbDataTypeNamed(typeName);
++ if(!dataType && typeName.length) {
++  id structType=[objc_getClass("MTLStructTypeInternal") alloc];
++  SEL make=sel_registerName("initWithMembers:count:typeName:");
++  return [structType respondsToSelector:make]?((id (*)(id,SEL,void *,NSUInteger,NSString *))objc_msgSend)(structType,make,nullptr,0,typeName):nil;
++ }
++ id type=[objc_getClass("MTLTypeInternal") alloc];SEL make=sel_registerName("initWithDataType:");
++ return [type respondsToSelector:make]?((id (*)(id,SEL,NSUInteger))objc_msgSend)(type,make,dataType?:1):nil;
++}
++// The kernel's text from the bridge, or nil (no Core Image kernel; the refusal logged once).
++static NSArray<NSString *> *nbCoreImageKernelLines(NBFunction *function) {
++ NBLibrary *library=function.library;const char *name=(function.sourceName?:function.name).UTF8String;
++ if(!library.handle || !name)return nil;
++ const size_t length=nmb_library_core_image_kernel(library.handle,name,nullptr,0);
++ if(!length){static std::atomic<int> told{0};if(told.fetch_add(1)<16)NBLOG(@"native-metal: Core Image kernel %s: %@",name,lastError());return nil;}
++ std::vector<char> text(length+1);nmb_library_core_image_kernel(library.handle,name,text.data(),text.size());
++ return [@(text.data()) componentsSeparatedByString:@"\n"];
++}
++static NSArray *nbCoreImageArguments(NBFunction *function,id *returnType) {
++ NSArray<NSString *> *lines=nbCoreImageKernelLines(function);
++ if(lines.count<1)return nil;
++ if(returnType)*returnType=lines[0].length?nbTypeDescription(@"Builtin",lines[0]):nil;
++ NSMutableArray *bindings=[NSMutableArray array];
++ SEL make=sel_registerName("initWithName:type:access:index:active:arrayLength:typeDescription:");
++ for(NSUInteger i=1;i<lines.count;i++) {
++  NSArray<NSString *> *fields=[lines[i] componentsSeparatedByString:@"\t"];
++  if(fields.count<3)continue;
++  id binding=[objc_getClass("MTLBindingInternal") alloc];
++  if(![binding respondsToSelector:make])return nil;
++  binding=((id (*)(id,SEL,NSString *,NSUInteger,NSUInteger,NSUInteger,BOOL,NSUInteger,id))objc_msgSend)(binding,make,fields[2],18,0,0,YES,1,
++          nbTypeDescription(fields[0],fields[1]));
++  if(!binding)return nil;
++  [bindings addObject:binding];
++ }
++ if(logToStderr())fprintf(stderr,"%s: native-metal: Core Image kernel %s from AIR: %lu arguments [%s]\n",getprogname(),function.name.UTF8String?:"?",
++                          (unsigned long)bindings.count,[[lines componentsJoinedByString:@" | "] UTF8String]);
++ return bindings;
++}
 +- (NSArray *)arguments {
 + id apple=nbAppleFunction(self);
 + SEL get=sel_registerName("arguments");NSArray *answer=nil;
 + @try {answer=[apple respondsToSelector:get]?((NSArray *(*)(id,SEL))objc_msgSend)(apple,get):nil;}
 + @catch(NSException *e){NBLOG(@"native-metal: arguments of %@ threw %@",self.name,e.reason);return nil;}
++ if(!answer.count && self.functionType==(MTLFunctionType)5)answer=nbCoreImageArguments(self,nullptr)?:answer;
 + if(logToStderr())fprintf(stderr,"%s: native-metal: arguments of %s (type %lu, library %zu bytes): %s %lu\n",getprogname(),
 +                          self.name.UTF8String?:"?",(unsigned long)self.functionType,self.library.length,apple?object_getClassName(apple):"no Metal function",
 +                          (unsigned long)answer.count);
@@ -56,10 +118,61 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +}
 +- (id)returnType {
 + id apple=nbAppleFunction(self);
-+ SEL get=sel_registerName("returnType");
-+ @try {return [apple respondsToSelector:get]?((id (*)(id,SEL))objc_msgSend)(apple,get):nil;}
++ SEL get=sel_registerName("returnType");id answer=nil;
++ @try {answer=[apple respondsToSelector:get]?((id (*)(id,SEL))objc_msgSend)(apple,get):nil;}
 + @catch(NSException *e){NBLOG(@"native-metal: returnType of %@ threw %@",self.name,e.reason);return nil;}
++ if(!answer && self.functionType==(MTLFunctionType)5){id made=nil;if(nbCoreImageArguments(self,&made))answer=made;}
++ return answer;
 +}
  @end
  // The target's own accessors of MTLFunctionConstantValues (as the offline frontend reads them); their ABI is checked before any call.
  @interface MTLFunctionConstantValues (NBOriginalConstantAccess)
+diff --git a/bridge/NativeMetalObjects.h b/bridge/NativeMetalObjects.h
+--- a/bridge/NativeMetalObjects.h
++++ b/bridge/NativeMetalObjects.h
+@@ -213,6 +213,9 @@
+ void nmb_library_release(NmbLibrary *);
+ uint32_t nmb_library_function_count(const NmbLibrary *);
+ size_t nmb_library_function_name(const NmbLibrary *, uint32_t index, char *out, size_t size);
++/* houji: a visible Core Image kernel's parameters from its AIR metadata: the return type's name on the first line, then per parameter its
++ * role, type name and name, tab-separated (the text's length; 0 for no Core Image kernel). */
++size_t nmb_library_core_image_kernel(const NmbLibrary *, const char *name, char *out, size_t size);
+ NmbFunction *nmb_function_new(NmbLibrary *, const char *name);
+ /* A function specialized with constant values (newFunctionWithName:constantValues:error:): type is Metal's MTLDataType, name is null for an
+  * indexed value; bytes holds the value's bytes. */
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -1732,7 +1732,32 @@
+     release(library)
+ }
+ 
++/// houji: a visible Core Image kernel's parameters from its AIR metadata (`Library::core_image_kernel`), which Metal answers only
++/// from the GPU vendor's compiler: the return type's name on the first line, then per parameter its role, type name and name,
++/// tab-separated. 0 for a function that is no Core Image kernel; a refusal is 0 with its reason as the last error.
++///
++/// # Safety
++/// `name` is a C string; `out` holds `size` bytes.
+ #[unsafe(no_mangle)]
++pub unsafe extern "C" fn nmb_library_core_image_kernel(library: *const NmbLibrary, name: *const c_char, out: *mut c_char, size: usize) -> usize {
++    guard(0, || {
++        if name.is_null() {
++            return Err("null function name".into());
++        }
++        // SAFETY: the caller's contract.
++        let name = unsafe { CStr::from_ptr(name) }.to_str().map_err(e("function name"))?;
++        let Some(kernel) = get(library)?.0.core_image_kernel(name).map_err(e("core image kernel"))? else {
++            return Ok(0);
++        };
++        let mut text = format!("{}\n", kernel.output_type.as_deref().unwrap_or(""));
++        for p in &kernel.params {
++            text += &format!("{}\t{}\t{}\n", p.role, p.type_name.as_deref().unwrap_or(""), p.name.as_deref().unwrap_or(""));
++        }
++        Ok(copy_out(&text, out, size))
++    })
++}
++
++#[unsafe(no_mangle)]
+ pub extern "C" fn nmb_library_function_count(library: *const NmbLibrary) -> u32 {
+     guard(0, || Ok(get(library)?.1.len() as u32))
+ }

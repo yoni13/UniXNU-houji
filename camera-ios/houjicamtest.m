@@ -81,12 +81,58 @@ static void reflectionCheck(NSString *path, NSArray<NSString *> *wanted) {
                   name.UTF8String, object_getClassName(function),
                   function ? (long)[(id<MTLFunction>)function functionType] : -1L, (unsigned long)args.count,
                   [[ret description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String ?: "nil");
-            for (id arg in [args subarrayWithRange:NSMakeRange(0, MIN(args.count, (NSUInteger)2))]) logf_("    %s", [[arg description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+            for (id arg in args) {
+                id t = [arg respondsToSelector:sel_registerName("dataTypeDescription")] ? ((id (*)(id, SEL))objc_msgSend)(arg, sel_registerName("dataTypeDescription")) : nil;
+                logf_("    %s: type %lu, access %lu, index %lu, data type %lu (%s%s%s)", [[arg name] UTF8String], (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(arg, sel_registerName("type")),
+                      (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(arg, sel_registerName("access")),
+                      (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(arg, sel_registerName("index")),
+                      t ? (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(t, sel_registerName("dataType")) : 0UL, object_getClassName(t),
+                      [t respondsToSelector:sel_registerName("typeName")] ? " " : "",
+                      [t respondsToSelector:sel_registerName("typeName")] ? [((id (*)(id, SEL))objc_msgSend)(t, sel_registerName("typeName")) UTF8String] ?: "-" : "");
+            }
         }
         error = nil;
         CIKernel *kernel = [CIKernel kernelWithFunctionName:name fromMetalLibraryData:bytes error:&error];
         logf_("  CIKernel %s: %s (%s)", name.UTF8String, kernel ? "made" : "nil", error.description.UTF8String ?: "-");
     }
+}
+
+// The distinct binding shapes Metal's reflection states over a whole Core Image kernel library (type, access, data type, the type's
+// class and struct name), one example each, and the return types: the shapes the plugin gives a visible kernel's arguments.
+static void bindingShapes(NSString *path) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    NSData *bytes = [NSData dataWithContentsOfFile:path];
+    if (!device || !bytes) return;
+    dispatch_data_t data = dispatch_data_create(bytes.bytes, bytes.length, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    NSError *error = nil;
+    IMP base = class_getMethodImplementation(objc_getClass("_MTLDevice"), @selector(newLibraryWithData:error:));
+    id<MTLLibrary> apple = ((id (*)(id, SEL, dispatch_data_t, NSError **))base)(device, @selector(newLibraryWithData:error:), data, &error);
+    id<MTLLibrary> library = [device newLibraryWithData:data error:&error];
+    NSArray *names = ((NSArray *(*)(id, SEL))objc_msgSend)(library, sel_registerName("externFunctionNames"));
+    NSMutableSet *seen = [NSMutableSet set];
+    SEL get = sel_registerName("arguments"), ret = sel_registerName("returnType"), dtd = sel_registerName("dataTypeDescription");
+    for (NSString *name in names) {
+        id function = [apple newFunctionWithName:name];
+        NSArray *args = [function respondsToSelector:get] ? ((NSArray *(*)(id, SEL))objc_msgSend)(function, get) : nil;
+        id r = [function respondsToSelector:ret] ? ((id (*)(id, SEL))objc_msgSend)(function, ret) : nil;
+        NSString *returnShape = [NSString stringWithFormat:@"return %lu %s", r ? (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(r, sel_registerName("dataType")) : 0UL, object_getClassName(r)];
+        if (![seen containsObject:returnShape]) { [seen addObject:returnShape]; logf_("shape %s (%s)", returnShape.UTF8String, name.UTF8String); }
+        for (id arg in args) {
+            id t = ((id (*)(id, SEL))objc_msgSend)(arg, dtd);
+            const BOOL named = [t respondsToSelector:sel_registerName("typeName")];
+            NSString *shape = [NSString stringWithFormat:@"type %lu access %lu index %lu array %lu data %lu %s %@",
+                (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(arg, sel_registerName("type")),
+                (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(arg, sel_registerName("access")),
+                (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(arg, sel_registerName("index")),
+                (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(arg, sel_registerName("arrayLength")),
+                t ? (unsigned long)((NSUInteger (*)(id, SEL))objc_msgSend)(t, sel_registerName("dataType")) : 0UL, object_getClassName(t),
+                named ? ((id (*)(id, SEL))objc_msgSend)(t, sel_registerName("typeName")) : @"-"];
+            if ([seen containsObject:shape]) continue;
+            [seen addObject:shape];
+            logf_("shape %s (%s %s)", shape.UTF8String, name.UTF8String, [[arg name] UTF8String]);
+        }
+    }
+    logf_("shapes: %lu kernels", (unsigned long)names.count);
 }
 
 // A visible (stitchable) function's reflection: Metal asks the GPU vendor's compiler backend for it, but the metallib carries an AIR
@@ -151,6 +197,8 @@ int main(int argc, char **argv) {
         logf_("houjicamtest memory limit 512 MB: %d", limited);
         // PortraitFilters' kernels: cameracaptured's prewarm trapped on _pf_highKey's reflection (houji root524-526). On request only:
         // reading the reflection buffer as its sized entry crashed (root530).
+        // What Metal's reflection states for Core Image's own (non-visible) kernels: the shape the plugin gives a visible one.
+        bindingShapes(@"/System/Library/Frameworks/CoreImage.framework/ci_filters.metallib");
         if (argc > 1 && !strcmp(argv[1], "reflection")) {
             NSString *portrait = @"/System/Library/CoreImage/PortraitFilters.cifilter/portrait_filters.metallib";
             reflectionCheck(portrait, @[@"_pf_highKey", @"_pf_kickLightKernel_pos"]);
