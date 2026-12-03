@@ -395,7 +395,11 @@ void csidConfigure() {
     csid(0x90) = 2u; csid(0xa0) = 0xfffffffu; csid(0xf0) = 0xffffffffu; dsb();
     csid(0x208) = 1u | (1u << 1) | (0x2bu << 4); dsb();   // capture long (DT 0x2b, VC 0) and short packets for the report
     csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (0x2bu << 16); dsb();
-    csid(0x510) = (1u << 15) | (1u << 10) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8); dsb();
+    // CFG1: MIPI packing and pixel store only. With mainline's drop and crop enables (bits 5-8) and the drop patterns at their reset
+    // values, RDI 0 reported FRAME_DROP_SOF/SOL/EOL for every frame and passed none on (root566; cam_ife_csid880.h path_irq_desc).
+    // Frame, pixel and line drop: pattern 0, period 1, nothing dropped.
+    csid(0x510) = (1u << 15) | (1u << 10); dsb();
+    csid(0x540) = 0u; csid(0x544) = 1u; csid(0x558) = 0u; csid(0x55c) = 1u; csid(0x560) = 0u; csid(0x564) = 1u; dsb();
     csid(0x54c) = 0u; csid(0x548) = 1u; csid(0x504) = 0u; dsb();
     csid(0x500) |= 1u << 31; dsb();
     csid(0x200) = 3u | (0x3210u << 4) | (2u << 20); csid(0x204) = 1u; dsb();
@@ -495,7 +499,7 @@ void captureTele(Rpmh &rpmh) {
         csid(0x504) = 1u; dsb();
         csid(0x18) = (1u << 4) | (1u << 20); dsb();
         // VFE lite top, bus and WM 0, and the CSID's top, before and after streaming: which of them sees the frames.
-        dumpRegs("vfe-before", gVfeLite0, 0x0, 0x100); dumpRegs("vfe-before", gVfeLite0, 0x200, 0x300); dumpRegs("vfe-before", gVfeLite0, 0x400, 0x480);
+        dumpRegs("vfe-before", gVfeLite0, 0x0, 0x60);
         unsigned failed = 0;
         sensorProgram(failed);
         r[0] = 18;
@@ -509,8 +513,8 @@ void captureTele(Rpmh &rpmh) {
               " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248), (unsigned)csid(0x218),
               (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c), phy[0], phy[1],
               phy[2], phy[3], phy[4], phy[5], phy[6], phy[7], phy[8], phy[9], phy[10]);
-        dumpRegs("vfe-after", gVfeLite0, 0x0, 0x100); dumpRegs("vfe-after", gVfeLite0, 0x200, 0x300); dumpRegs("vfe-after", gVfeLite0, 0x400, 0x480);
-        dumpRegs("csid-after", gCsidLite0, 0x0, 0x40); dumpRegs("csid-after", gCsidLite0, 0x7c, 0x9c);
+        dumpRegs("vfe-after", gVfeLite0, 0x0, 0x60); dumpRegs("vfe-after", gVfeLite0, 0x200, 0x2c0); dumpRegs("vfe-after", gVfeLite0, 0x400, 0x480);
+        dumpRegs("csid-after", gCsidLite0, 0x7c, 0x9c); dumpRegs("csid-after", gCsidLite0, 0x500, 0x600);
         houji_smmu_global_fault(gf, false);
         IOLog("HOUJI CAMERA: SMMU global fault after: sGFSR %08x syn %08x stream-id %08x %08x; WM0 cfg %08x addr %08x, VFE lite %08x %08x\n",
               gf[0], gf[1], gf[2], gf[3], (unsigned)vfe(kWm0), (unsigned)vfe(kWm0 + 0x04), (unsigned)vfe(0x0), (unsigned)vfe(0x4));
