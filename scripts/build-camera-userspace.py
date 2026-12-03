@@ -111,7 +111,8 @@ def main():
     test_info.write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.apple.fatool", "CFBundleExecutable": "unixnu-houjicamtest", "CFBundleName": "houjicamtest",
         "CFBundleInfoDictionaryVersion": "6.0", "CFBundleVersion": "1"}))
-    test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, test_info, test_ent, TEST_LABEL)
+    # root581: with the job relabelled, cameracaptured still named the client org.unixnu.houjicamtest: its code-signing identifier.
+    test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, test_info, test_ent, TEST_RUN_LABEL)
     log_ent = out / "work/houjilog.entitlements"
     log_ent.write_bytes(plistlib.dumps({
         "com.apple.private.logging.stream": True, "com.apple.private.security.no-container": True}))
