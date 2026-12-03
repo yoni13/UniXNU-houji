@@ -8,6 +8,7 @@
 //   line; the kernel cleans the finished buffer from the CPU caches before it publishes it.
 // The service is published at boot (registered late, as HoujiBattery is: its metaclasses are made when it is published).
 #include <IOKit/IOService.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -68,7 +69,7 @@ class HoujiCameraFramesClient : public IOUserClient {
  public:
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE {
         if (!OSDynamicCast(HoujiCameraFrames, provider) || !IOUserClient::start(provider)) return false;
-        setProperty(kIOUserClientDefaultLockingKey, kOSBooleanTrue);   // one external method at a time
+        setProperty("IOUserClientDefaultLocking", kOSBooleanTrue);   // one external method at a time
         return true;
     }
     IOReturn clientClose() APPLE_KEXT_OVERRIDE {
