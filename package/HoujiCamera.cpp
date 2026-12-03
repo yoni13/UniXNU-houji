@@ -466,6 +466,13 @@ uint32_t camnocQchannelOn() {
     gCamcc.va[0x131bc / 4] &= ~1u; dsb();
     return ctrl;
 }
+// Stage 4, streaming for the HoujiCameraFrames user client (HoujiCameraService.cpp): the same path, the write master alternating
+// between two 16 MiB buffers. At each buf done the finished buffer is published (sequence, index) and the other one is put in
+// IMAGE_ADDR with an address and register update (CSID RUP/AUP, RDI 0), latched at the next frame start inside the vertical blanking
+// (VTS 4288 for 3072 lines: about 9 ms). Runs until stopped or 25 polls of 200 ms see no frame.
+IOBufferMemoryDescriptor *gStreamMd[2];
+volatile bool gStreamRun;
+volatile uint64_t gStreamSeq, gStreamLatest, gStreamTimeouts, gStreamStarted;
 void streamLoop(uint8_t *const va[2], const uint64_t pa[2]) {
     unsigned cur = 0, idle = 0;
     gStreamSeq = 0; gStreamTimeouts = 0;
@@ -646,13 +653,6 @@ void captureTele(Rpmh &rpmh) {
 }
 volatile bool gCaptureRequest;   // "camera capture"
 
-// Stage 4, streaming for the HoujiCameraFrames user client (HoujiCameraService.cpp): the same path, the write master alternating
-// between two 16 MiB buffers. At each buf done the finished buffer is published (sequence, index) and the other one is put in
-// IMAGE_ADDR with an address and register update (CSID RUP/AUP, RDI 0), latched at the next frame start inside the vertical blanking
-// (VTS 4288 for 3072 lines: about 9 ms). Runs until stopped or 25 polls of 200 ms see no frame.
-IOBufferMemoryDescriptor *gStreamMd[2];
-volatile bool gStreamRun;
-volatile uint64_t gStreamSeq, gStreamLatest, gStreamTimeouts, gStreamStarted;
 
 void cameraThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "houji-camera");
