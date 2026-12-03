@@ -58,7 +58,26 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (MTLCommandBufferStatus)status {
   if(self.failedLocally)return MTLCommandBufferStatusError;
-@@ -3599,6 +3614,18 @@
+@@ -3520,6 +3535,18 @@
+ - (void)event:(id<MTLEvent>)event value:(uint64_t)value signal:(bool)signal {
+  if(![(id)event isKindOfClass:[NBEvent class]]){[self refuse:@"foreign event"];return;}
+  if(self.committed){[self refuse:@"event encoded after commit"];return;}
++ // NMB_LOG_STDERR: a wait the event has not reached yet when it is encoded, and every signal, with the event and the values: the
++ // GPU hang of cameracaptured's prewarm is a submission that never starts (0 GPU time, retired by the hang recovery ~2.9 s later,
++ // houji root557), as a wait for an event nothing signals would be.
++ if(logToStderr()) {
++  const uint64_t now=[(id)event respondsToSelector:@selector(signaledValue)]?[(id<MTLSharedEvent>)event signaledValue]:UINT64_MAX;
++  if(signal || now==UINT64_MAX || now<value) {
++   [self notePipeline:[NSString stringWithFormat:@"%@(%p,%llu,%lld)",signal?@"signal":@"wait",(__bridge void *)event,
++                      (unsigned long long)value,now==UINT64_MAX?-1ll:(long long)now]];
++   if(!signal)fprintf(stderr,"%s: native-metal: wait encoded for event %p value %llu (signaled %lld)\n",getprogname(),(__bridge void *)event,
++                     (unsigned long long)value,now==UINT64_MAX?-1ll:(long long)now);
++  }
++ }
+  ENCODE(NmbEvent *handle=[(NBEvent *)event handle];
+         if(!(signal?nmb_command_buffer_signal_event(self->_handle,handle,value):nmb_command_buffer_wait_event(self->_handle,handle,value)))
+          [self refuse:[NSString stringWithFormat:@"%s: %@",signal?"encodeSignalEvent":"encodeWaitForEvent",lastError()]]);
+@@ -3599,6 +3626,18 @@
   }
   // The runtime reports Vulkan's DeviceLost as Metal's code 11 (see -error).
   const bool lost=!self.failedLocally && nmb_command_buffer_metal_error_code(_handle)==11;
@@ -77,7 +96,18 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   void (^run)(void)=^{
    frontStage(self->traceNumber,self.commitIndex,12);
    DetailCommandScope commandScope(self->traceNumber);
-@@ -4862,7 +4889,8 @@
+@@ -3615,6 +3654,10 @@
+  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
+  self.committed=YES;
+  self.committedUs=nowUs();
++ if(logToStderr()) {
++  NSString *names;@synchronized(self){names=[_pipelineNames componentsJoinedByString:@" "];}
++  if([names containsString:@"wait("])fprintf(stderr,"%s: native-metal: committed with a wait: %s\n",getprogname(),names.UTF8String);
++ }
+  commitCpu=threadCpuUs();commitTid=threadIdLow();
+  {
+   std::lock_guard<std::mutex> lock(gCommitLock);
+@@ -4862,7 +4905,8 @@
    NmbComputePipelineDescriptor p={};p.function=built.handle;p.max_call_stack_depth=1;
    *reflection=(MTLComputePipelineReflection *)computeReflection(&p);
   }
@@ -87,7 +117,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
                                                         reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
-@@ -4887,6 +4915,7 @@
+@@ -4887,6 +4931,7 @@
   }
   if(reflection && wantsReflection(options))*reflection=(MTLComputePipelineReflection *)computeReflection(&p);
   NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;gPipelines++;
@@ -95,7 +125,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(error)*error=nil;return (id<MTLComputePipelineState>)state;
  }
  // iPadOS 27's QuartzCore builds its backdrop compute pipelines (Liquid Glass luma, backdrop capture) with this short form: unanswered, the
-@@ -4971,6 +5000,7 @@
+@@ -4971,6 +5016,7 @@
    return nil;
   }
   NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;state.stateFormat=(uint32_t)d.colorAttachments[0].pixelFormat;gPipelines++;if(error)*error=nil;
