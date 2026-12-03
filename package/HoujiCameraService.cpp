@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// HoujiCameraFrames: the tele camera's RAW10 frames for a user client (camera-ios/houjicamd.m). Nothing runs until a client asks:
+// HoujiCameraFrames (a plain IOService by that name, its IOUserClientClass HoujiCameraFramesClient): the tele camera's RAW10 frames for
+// a user client (camera-ios/houjicamd.m, matched by name). Nothing runs until a client asks:
 //   selector 0 start: allocates the two frame buffers once (16 MiB each, physically contiguous) and starts the stream
 //                     (HoujiCamera.cpp, stage 4); out: width, height, line pitch in bytes, buffer bytes
 //   selector 1 state: out: sequence of the latest frame, its buffer index, running, empty polls, capture stage, starts
@@ -26,13 +27,6 @@ constexpr uint64_t kWidth = 4080, kHeight = 3072, kPitch = 5104, kBufferBytes = 
 IOBufferMemoryDescriptor *gBuffers[2];
 IOLock *gLock;
 }
-
-class HoujiCameraFrames : public IOService {
-    OSDeclareDefaultStructors(HoujiCameraFrames);
- public:
-    IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *, IOUserClient **handler) APPLE_KEXT_OVERRIDE;
-};
-OSDefineMetaClassAndStructors(HoujiCameraFrames, IOService);
 
 class HoujiCameraFramesClient : public IOUserClient {
     OSDeclareDefaultStructors(HoujiCameraFramesClient);
@@ -69,7 +63,7 @@ class HoujiCameraFramesClient : public IOUserClient {
     }
  public:
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE {
-        if (!OSDynamicCast(HoujiCameraFrames, provider) || !IOUserClient::start(provider)) return false;
+        if (!provider || !IOUserClient::start(provider)) return false;
         setProperty("IOUserClientDefaultLocking", kOSBooleanTrue);   // one external method at a time
         return true;
     }
@@ -98,15 +92,6 @@ class HoujiCameraFramesClient : public IOUserClient {
 };
 OSDefineMetaClassAndStructors(HoujiCameraFramesClient, IOUserClient);
 
-IOReturn HoujiCameraFrames::newUserClient(task_t task, void *security, UInt32 type, OSDictionary *, IOUserClient **handler) {
-    HoujiCameraFramesClient *client = OSTypeAlloc(HoujiCameraFramesClient);
-    if (!client || !client->initWithTask(task, security, type)) {OSSafeReleaseNULL(client); return kIOReturnNoMemory;}
-    if (!client->attach(this)) {client->release(); return kIOReturnError;}
-    if (!client->start(this)) {client->detach(this); client->release(); return kIOReturnError;}
-    *handler = client;
-    return kIOReturnSuccess;
-}
-
 extern "C" {volatile int32_t native_camera_frames_state;}   // 1 published; negative: the failing step
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -126,8 +111,12 @@ extern "C" void houji_camera_frames_publish(void) {
     native_houji_camera_service_static_init();
     if (OSMetaClass::postModLoad(handle)) {native_camera_frames_state = -11; return;}
     IOService *platform = IOService::getPlatform();
-    HoujiCameraFrames *service = OSTypeAlloc(HoujiCameraFrames);
+    // A plain IOService named HoujiCameraFrames: IOService::newUserClient makes the client its IOUserClientClass names. A subclass of
+    // its own would add a vtable to __DATA_CONST, which the prelinked collection holds to its pages (this kernel was 184 bytes over).
+    IOService *service = OSTypeAlloc(IOService);
     if (!platform || !service || !service->init()) {OSSafeReleaseNULL(service); native_camera_frames_state = -2; return;}
+    service->setName("HoujiCameraFrames");
+    service->setProperty("IOUserClientClass", "HoujiCameraFramesClient");
     if (!service->attach(platform)) {service->release(); native_camera_frames_state = -3; return;}
     if (!service->start(platform)) {service->detach(platform); service->release(); native_camera_frames_state = -4; return;}
     service->registerService();
