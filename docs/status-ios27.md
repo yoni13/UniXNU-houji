@@ -128,6 +128,14 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   (RBUF, an `AIRR` flatbuffer) holds only the name. Without effect: `CI_USE_MTL_DAG_FOR_CIKL_SRC=0`,
   `CI_SKIP_PREWARMING_SDOF_RENDERING=1`. The parameters are in the kernel's AIR metadata (`!air.ci`), which metal2vulkan-air already
   decodes (`AirAbi::core_image_kernels`: role, type name and name per parameter); the bridge does not expose it yet.
+- gpu55/gpu56 (`scripts/m2v-houji-ci.patch`, metal2vulkan's `Function::core_image_kernel` and the runtime's
+  `Library::core_image_kernel`; the bridge's `nmb_library_core_image_kernel`; the frontend makes Metal's own `MTLBindingInternal`
+  objects in the shape Metal states for ci_filters' kernels: type 18, read-only, index 0, an `MTLTypeInternal` of the data type or an
+  `MTLStructTypeInternal` of a struct's name). PortraitFilters' kernels are `!air.visible` functions (metallib `TYPE` 4), so gpu55 found
+  nothing; gpu56 reads their `air.visible_input`s. root534 (leanlc81): `_pf_highKey` answers 2 arguments (float4 `im`, float `str`),
+  `_pf_kickLightKernel_pos` 11, and the reflection trap is gone; cameracaptured now ends on an uncaught exception instead
+  (`-[__NSPlaceholderDictionary initWithObjects:forKeys:count:]: attempt to insert nil object from objects[0]`), whose stack is not
+  taken yet (the USB connector dropped the phone after root534).
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).
