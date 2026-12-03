@@ -60,6 +60,9 @@ int main(void) {
             @catch (NSException *e) { put([NSString stringWithFormat:@"predicate refused: %@", e.reason]); }
             [stream setDroppedEventHandler:^(id dropped) { put([NSString stringWithFormat:@"(dropped events: %@)", dropped]); }];
             [stream setEventHandler:^(id event) {
+                // cameracaptured: errors and faults only (logType 0x10, 0x11). Its info and debug filled the 1 MiB before its first
+                // crash, and the console fetches the file slowly while the crash loop heats the phone. The others: everything.
+                if ([[event process] isEqualToString:@"cameracaptured"] && [event logType] < 0x10) return;
                 NSString *message = [event composedMessage] ?: @"";
                 if (message.length > 400) message = [message substringToIndex:400];
                 put([NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
