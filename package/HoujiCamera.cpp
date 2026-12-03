@@ -349,11 +349,17 @@ bool branchOn(uint32_t off) {volatile uint32_t *b = gCamcc.va + off / 4; *b |= 1
 // camcc-sm8650.c ftbl_*: slow AHB 80 MHz (PLL0 even / 7.5), CAMNOC RT AXI 300 (even / 2), IFE lite and its CSID 400 (main / 3), CPHY RX
 // 400, CSI1 PHY timer 400; parent map 0 is the crystal, 1 PLL0 main, 2 PLL0 even.
 struct Rcg {uint32_t cmd, src, div;};
-const Rcg kCaptureRcgs[] = {{0x10034, 2, 14}, {0x1325c, 2, 3}, {0x13000, 1, 5}, {0x13028, 1, 5}, {0x1104c, 1, 5}, {0x15104, 1, 5}};
+// + the fast AHB, 300 MHz (PLL0 even / 2), for cpas_fast_ahb (the handset's cam-cpas clock list)
+const Rcg kCaptureRcgs[] = {{0x10034, 2, 14}, {0x1325c, 2, 3}, {0x13000, 1, 5}, {0x13028, 1, 5}, {0x1104c, 1, 5}, {0x15104, 1, 5},
+                            {0x10018, 2, 3}};
 // cpas_ahb, camnoc_axi_rt, cpas_ife_lite, ife_lite_ahb, ife_lite, ife_lite_csid, ife_lite_cphy_rx, csid_csiphy_rx, csiphy1,
 // csi1phytimer, qdss_debug_xo (camss.c's lite VFE, lite CSID and CSIPHY 1 clock lists)
-const uint32_t kCaptureBranches[] = {0x13220, 0x13274, 0x13024, 0x13050, 0x13018, 0x13040, 0x1304c, 0x15100, 0x15120, 0x1511c, 0x132b8};
-constexpr uint32_t kGccCameraHfAxi = 0x26010;   // halt check skipped (gcc-sm8650.c)
+// + what the handset's cam-cpas node also enables (cpas_fast_ahb, camnoc_axi_nrt; camnoc_dcd_xo and camnoc_xo of the CAMNOC):
+// with only mainline's list the CAMNOC Q-channel never accepted (root573, QACCEPTN 0).
+const uint32_t kCaptureBranches[] = {0x13220, 0x13274, 0x13024, 0x13050, 0x13018, 0x13040, 0x1304c, 0x15100, 0x15120, 0x1511c, 0x132b8,
+                                     0x1322c, 0x13284, 0x13290, 0x13294};
+constexpr uint32_t kCamccCoreAhb = 0x132d0;     // cpas_core_ahb: BRANCH_HALT_DELAY, no halt bit to poll
+constexpr uint32_t kGccCameraHfAxi = 0x26010, kGccCameraSfAxi = 0x2601c;   // halt checks skipped (gcc-sm8650.c)
 
 // CSIPHY 1: the common block at + 0x1000 (CSIPHY_3PH_CMN_CSI_COMMON_CTRLn), lane_regs_sm8650 verbatim with the settle count in the
 // CSIPHY_SETTLE_CNT_LOWER_BYTE entries (type 2).
@@ -473,12 +479,17 @@ void captureTele(Rpmh &rpmh) {
         bool rcgs = true;
         for (const Rcg &c : kCaptureRcgs) if (!rcgSet(c.cmd, c.src, c.div)) {IOLog("HOUJI CAMERA: RCG %x not updated\n", c.cmd); rcgs = false;}
         if (!rcgs) {r[0] = -11; break;}
-        gGcc.va[kGccCameraHfAxi / 4] |= 1u; dsb(); gccAxi = true;   // before the CAMNOC branch: its AXI side runs on it
+        gGcc.va[kGccCameraHfAxi / 4] |= 1u; gGcc.va[kGccCameraSfAxi / 4] |= 1u; dsb(); gccAxi = true;   // before the CAMNOC branches
+        gCamcc.va[kCamccCoreAhb / 4] |= 1u; dsb(); IODelay(10);
         for (uint32_t off : kCaptureBranches) {
             if (!branchOn(off)) {IOLog("HOUJI CAMERA: branch %x halted (%08x)\n", off, (unsigned)gCamcc.va[off / 4]); r[0] = -12;}
             ++branchesOn;
         }
         if (r[0] == -12) break;
+        // RCG CMD (bit 31 ROOT_OFF) of every source used, and the XO source of the CAMNOC's XO clocks (0x132d4)
+        IOLog("HOUJI CAMERA: RCG cmd slow-ahb %08x camnoc %08x ife-lite %08x lite-csid %08x cphy-rx %08x phytimer %08x fast-ahb %08x xo %08x\n",
+              (unsigned)gCamcc.va[0x10034 / 4], (unsigned)gCamcc.va[0x1325c / 4], (unsigned)gCamcc.va[0x13000 / 4], (unsigned)gCamcc.va[0x13028 / 4],
+              (unsigned)gCamcc.va[0x1104c / 4], (unsigned)gCamcc.va[0x15104 / 4], (unsigned)gCamcc.va[0x10018 / 4], (unsigned)gCamcc.va[0x132d4 / 4]);
         if (!mapWindow(gCsiphy1, kCsiphy1, 0x2000) || !mapWindow(gCsidLite0, kCsidLite0, 0x1000) || !mapWindow(gVfeLite0, kVfeLite0, 0x2000)) {
             r[0] = -13; break;
         }
@@ -580,7 +591,7 @@ void captureTele(Rpmh &rpmh) {
     if (windows) {release(gCsiphy1); release(gCsidLite0); release(gVfeLite0);}
     if (mm1) rpmh.bcm("MM1", 0, 0);
     for (unsigned i = branchesOn; i--;) {gCamcc.va[kCaptureBranches[i] / 4] &= ~1u; dsb();}
-    if (gccAxi) {gGcc.va[kGccCameraHfAxi / 4] &= ~1u; dsb();}
+    if (gccAxi) {gCamcc.va[kCamccCoreAhb / 4] &= ~1u; gGcc.va[kGccCameraSfAxi / 4] &= ~1u; gGcc.va[kGccCameraHfAxi / 4] &= ~1u; dsb();}
     if (md) {md->complete(); md->release();}
     powerDown(rpmh, kTeleCell, pw);
     IOLog("HOUJI CAMERA CAPTURE: stage %d\n", (int)r[0]);
