@@ -51,7 +51,7 @@ int main(void) {
         NSPredicate *predicate = [NSPredicate predicateWithFormat:
             @"eventType == logEvent AND (process IN {'unixnu-houjicamd', 'unixnu-houjicamtest', 'ContinuityCaptureAgent'} OR "
             @"(process == 'cameracaptured' AND (subsystem BEGINSWITH 'com.apple.cameracapture' OR subsystem BEGINSWITH 'com.apple.cmio' "
-            @"OR subsystem BEGINSWITH 'com.apple.CoreMediaIO' OR (subsystem BEGINSWITH 'com.apple.coremedia' AND NOT subsystem CONTAINS 'Memory'))))"];
+            @"OR subsystem BEGINSWITH 'com.apple.CoreMediaIO' OR subsystem BEGINSWITH 'com.apple.coreimage' OR (subsystem BEGINSWITH 'com.apple.coremedia' AND NOT subsystem CONTAINS 'Memory'))))"];
         __block id stream = nil;
         [[storeClass liveLocalStore] prepareWithCompletionHandler:^(id source, NSError *error) {
             if (!source) { put([NSString stringWithFormat:@"prepare failed: %@", error]); exit(1); }

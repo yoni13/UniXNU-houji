@@ -127,6 +127,19 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  @end
  // The target's own accessors of MTLFunctionConstantValues (as the offline frontend reads them); their ABI is checked before any call.
  @interface MTLFunctionConstantValues (NBOriginalConstantAccess)
+@@ -1719,6 +1831,12 @@
+  NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.sourceName=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
+  function.constantsText=text;function.library=self;function.constantValues=snapshot;if(error)*error=nil;return (id<MTLFunction>)function;
+ }
++// _MTLLibrary's form with a pipeline library (Core Image's portrait filters ask for their kernels so, houji root534-536: answered nil,
++// CIPortraitLightingSide's output was nil and cameracaptured's prewarm aborted on the nil in a dictionary). No pipeline library here.
++- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values pipelineLibrary:(id)pipelineLibrary
++                                 error:(NSError **)error {
++ (void)pipelineLibrary;return [self newFunctionWithName:name constantValues:values error:error];
++}
+ - (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
+  NSError *error=nil;id<MTLFunction> function=[self newFunctionWithName:name constantValues:values error:&error];
+  handler(function,error);
 diff --git a/bridge/NativeMetalObjects.h b/bridge/NativeMetalObjects.h
 --- a/bridge/NativeMetalObjects.h
 +++ b/bridge/NativeMetalObjects.h
