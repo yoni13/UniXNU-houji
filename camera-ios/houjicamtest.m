@@ -329,6 +329,11 @@ int main(int argc, char **argv) {
                                                       usingBlock:^(NSNotification *note) {
             logf_("runtime error: %s", [note.userInfo[AVCaptureSessionErrorKey] description].UTF8String);
         }];
+        for (NSNotificationName name in @[AVCaptureSessionWasInterruptedNotification, AVCaptureSessionInterruptionEndedNotification,
+                                          AVCaptureSessionDidStartRunningNotification, AVCaptureSessionDidStopRunningNotification])
+            [[NSNotificationCenter defaultCenter] addObserverForName:name object:session queue:nil usingBlock:^(NSNotification *note) {
+                logf_("%s: %s", note.name.UTF8String, note.userInfo.description.UTF8String);
+            }];
         [session startRunning];
         logf_("session running: %d", session.isRunning);
         for (int i = 0; i < 20; ++i) { [NSThread sleepForTimeInterval:1]; }

@@ -90,6 +90,12 @@ def main():
         "com.apple.private.security.no-container": True,
         "com.apple.private.tcc.allow": ["kTCCServiceCamera"],
         "com.apple.private.memorystatus": True,
+        # A launchd daemon is no foreground app: without these AVCaptureSession.startRunning came back not running, with no runtime
+        # error (root575). The selectors are in CMCapture/AVFoundation (dyld shared cache strings).
+        "com.apple.private.avfoundation.capture.allow": True,
+        "com.apple.private.avfoundation.capture.nonstandard-client.allow": True,
+        "com.apple.private.avfoundation.capture.nonstandard-client.allowed-media-types": ["vide"],
+        "com.apple.private.avfoundation.background-camera-access": True,
         "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
     daemon_hash = build(camera / "houjicamd.m", out / "bin/unixnu-houjicamd", include, info, daemon_ent, LABEL)
     test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, None, test_ent, TEST_LABEL)
