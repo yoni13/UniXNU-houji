@@ -79,7 +79,14 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   0x00e11fd8 (SOF, EOF, epochs, RUP done; no error bit of the 880 masks), CSIPHY 1 version 0x40010000, CSID 0x30000004. The VFE lite
   write master wrote nothing (buffer zero, no buf done). root564 (f16042a, both streams 0x800 and 0x820 routed, banks 67 and 66):
   the same, and no SMMU global fault before or after, WM 0 enabled with the right address: the IFE lite issues no writes at all.
-  2d6203c dumps its top, bus and WM registers around the capture.
+  2d6203c dumps its top, bus and WM registers around the capture. root566: the CSID RDI 0 status decodes (cam_ife_csid880.h
+  path_irq_desc) as CAMIF SOF/EOF, INPUT SOF/SOL/EOL/EOF, FRAME_DROP SOF/SOL/EOL, epochs and RUP done. root568 (79c75ab: no
+  drop/crop enables, nothing-dropped patterns) is unchanged. The IFE lite's top IRQ status 1 (0x20; vendor `cam_vfe_lite78x.h`,
+  whose offsets are from the CSID lite base, so 0x1000 more than ours) goes 0 -> 0x4, **RDI 0 SOF, but no EOF**: the frames reach
+  the IFE lite and the first one never ends; the write master writes nothing and no SMMU fault is recorded. The likeliest reading is
+  that its first AXI writes do not complete (the CSID then drops the later frames). Mainline also votes the camera NoC path
+  (`cam_hf_qtb`: MASTER_CAMNOC_HF to EBI1), which this code does not. 696ab34 turns on the IFE lite's diagnostics (diag sensor
+  status, top debug with the RDI 0 state, bus and WM status) to locate the stall.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
@@ -188,6 +195,14 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     aborts once with `[MPSImageAreaMax apply...] source may not be nil` after the first (horizontal) pass of an area max, and
     `H13FastBayerProc::generateImbMapPerThreadgroup` is refused (33408 bytes of threadgroup memory, 32768 available); houjicamtest
     got 0 frames in 20 s.
+  - root567 (gpu70, heap texture refusals on stderr): no heap texture refusal precedes the abort; one GPU hang, guilty 0, stalled
+    pid 63 (backboardd); the guard parked the phone at 74 C after 233 s (the crash loop). root569 (`crashlog=cameracaptured`, slide
+    0x1b2b0000, 24 of 24 frames after a call): SIGABRT under `+[CIMorphologyProcessor processWithInputs:arguments:output:error:]`
+    in `CI::ProcessorNode::render` of a `-[CIRenderDestination _render:withContext:]` (render to bitmap). The processor passes
+    `inputs[0].metalTexture` straight to `-[MPSImageAreaMax encodeToCommandBuffer:sourceTexture:destinationTexture:]`.
+    `-[CIImageProcessorInput metalTexture]` is nil when its region is empty, when it has no IOSurface, when the surface has two or
+    more planes (logged), or when Metal's pixel format info for the device says the format is unsupported (logged with the format's
+    name, a Core Image error). Seed leanlc102 keeps those errors in houjilog (cameracaptured's errors and faults only).
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).
