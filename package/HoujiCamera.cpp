@@ -367,12 +367,16 @@ const PhyReg kLaneRegs[] = {
     {0x0c38, 0xfe, 0}, {0x0c2c, 0x01, 0}, {0x0c34, 0x0f, 0}, {0x0c1c, 0x0a, 0}, {0x0c14, 0x60, 0}, {0x0c3c, 0xb8, 0}, {0x0c04, 0x0c, 0},
     {0x0c20, 0x00, 0}, {0x0c08, 0x19, 2}, {0x0c10, 0x52, 0},
 };
-// csiphy_reset, then csiphy_lanes_enable for data lanes 0-3 and the clock lane (CTRL5 0x7f), COMMON_PWRDN_B, CTRL7 2, the lane table,
-// the IRQ masks (CTRL11-21) off.
+// csiphy_reset, then csiphy_lanes_enable for data lanes 0-3 and the clock lane (CTRL5: CLK_ENABLE bit 7 and bit 2 * position of each data
+// lane, 0xd5), COMMON_PWRDN_B, CTRL7 2, the lane table (209 us after each lane's 0x94 = 7 write, its delay_us), the IRQ masks (CTRL11-21)
+// off.
 void csiphy1Up() {
     phyCtrl(0) = 1u; dsb(); IODelay(5000); phyCtrl(0) = 0u; dsb();
-    phyCtrl(5) = 0x7fu; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
-    for (const PhyReg &r : kLaneRegs) {gCsiphy1.va[r.addr / 4] = r.type == 2 ? kSettleCount : r.value; dsb();}
+    phyCtrl(5) = 0xd5u; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
+    for (const PhyReg &r : kLaneRegs) {
+        gCsiphy1.va[r.addr / 4] = r.type == 2 ? kSettleCount : r.value; dsb();
+        if ((r.addr & 0xff) == 0x94 && r.value == 0x07) IODelay(209);
+    }
     for (unsigned n = 11; n < 22; ++n) phyCtrl(n) = 0u;
     dsb();
 }
@@ -384,7 +388,11 @@ void csiphy1Down() {phyCtrl(5) = 0u; phyCtrl(6) = 0u; dsb();}
 // RDI 0), RDI 0 status 0xec (bit 23 RUP done), byte counters 0x520/0x524.
 volatile uint32_t &csid(uint32_t off) {return gCsidLite0.va[off / 4];}
 void csidConfigure() {
-    csid(0x94) = 2u; csid(0x14) = 1u; csid(0x90) = 2u; dsb();   // buf done RDI 0: clear, IRQ_CMD clear, mask (csid_reset; no IRQ is routed)
+    // buf done RDI 0, CSI2 RX and RDI 0 status: clear, IRQ_CMD clear, then masks (csid_reset; cam_ife_csid880.h irq_mask_all) so the
+    // status registers latch; no interrupt is routed to a handler, everything here is polled.
+    csid(0x94) = 2u; csid(0xa4) = 0xfffffffu; csid(0xf4) = 0xffffffffu; csid(0x14) = 1u; dsb();
+    csid(0x90) = 2u; csid(0xa0) = 0xfffffffu; csid(0xf0) = 0xffffffffu; dsb();
+    csid(0x208) = 1u | (1u << 1) | (0x2bu << 4); dsb();   // capture long (DT 0x2b, VC 0) and short packets for the report
     csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (0x2bu << 16); dsb();
     csid(0x510) = (1u << 15) | (1u << 10) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8); dsb();
     csid(0x54c) = 0u; csid(0x548) = 1u; csid(0x504) = 0u; dsb();
@@ -458,24 +466,36 @@ void captureTele(Rpmh &rpmh) {
         const bool wm = vfeWmStart(pa);
         csidConfigure();
         csiphy1Up();
-        phyCtrl(6) |= 1u << 1; dsb();   // SHOW_REV_ID
-        r[1] = (int32_t)((csid(0x0) & 0xffff) | ((gCsiphy1.va[(0x1000 + 0xb0 + 48) / 4] & 0xff) << 16));
+        phyCtrl(6) |= 1u << 1; dsb();   // SHOW_REV_ID (csiphy_hw_version_read: status 12-15)
+        uint32_t phyRev = 0;
+        for (unsigned n = 0; n < 4; ++n) phyRev |= (gCsiphy1.va[(0x1000 + 0xb0 + 4 * (12 + n)) / 4] & 0xff) << (8 * n);
+        IOLog("HOUJI CAMERA: CSID version %08x, CSIPHY 1 version %08x\n", (unsigned)csid(0x0), phyRev);
+        phyCtrl(6) &= ~(1u << 1); dsb();
+        r[1] = (int32_t)phyRev;
         r[0] = 17;
-        csid(0x18) = (1u << 4) | (1u << 20); dsb();   // reg update for RDI 0
-        const bool rup = waitBits(&csid(0xec), 1u << 23, true, 100000);
-        csid(0x504) = 1u; dsb();                      // RDI start
+        // RDI start, then the reg update (mainline order: csid_configure_stream, then the VFE's reg_update); its RUP done comes at the
+        // next frame start, so it is read after streaming.
+        csid(0x504) = 1u; dsb();
+        csid(0x18) = (1u << 4) | (1u << 20); dsb();
         unsigned failed = 0;
         sensorProgram(failed);
         r[0] = 18;
         write16(kTeleAddr, 0x0100, 0x01, 1);
         const bool done = waitBits(&csid(0x8c), 1u << 1, true, 500000);
+        const bool rup = csid(0xec) & (1u << 23);
         const int frames = read16(kTeleAddr, 0x0005);
+        uint32_t phy[11];
+        for (unsigned n = 0; n < 11; ++n) phy[n] = gCsiphy1.va[(0x1000 + 0xb0 + 4 * n) / 4] & 0xff;
+        IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x short %08x %08x long %08x %08x rdi %08x top %08x, phy status %02x %02x %02x %02x %02x %02x"
+              " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248), (unsigned)csid(0x218),
+              (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c), phy[0], phy[1],
+              phy[2], phy[3], phy[4], phy[5], phy[6], phy[7], phy[8], phy[9], phy[10]);
         write16(kTeleAddr, 0x0100, 0x00, 1);
         IOSleep(50);
+        r[2] = (int32_t)csid(0x9c); r[3] = (int32_t)csid(0x8c); r[4] = (int32_t)csid(0x520); r[5] = (int32_t)csid(0x524);
         csidStop(); csiphy1Down(); vfe(kWm0) = 0u; dsb();
         r[0] = 19;
         cleanInvalidate(va, kCaptureBytes);
-        r[2] = (int32_t)csid(0x9c); r[3] = (int32_t)csid(0x8c); r[4] = (int32_t)csid(0x520); r[5] = (int32_t)csid(0x524);
         uint32_t sum = 0, nonzero = 0;
         for (uint64_t i = 0; i < (1ull << 20); ++i) {sum += va[i]; nonzero += va[i] != 0;}
         r[6] = (int32_t)sum;
