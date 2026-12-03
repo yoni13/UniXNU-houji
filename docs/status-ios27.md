@@ -136,6 +136,21 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   `_pf_kickLightKernel_pos` 11, and the reflection trap is gone; cameracaptured now ends on an uncaught exception instead
   (`-[__NSPlaceholderDictionary initWithObjects:forKeys:count:]: attempt to insert nil object from objects[0]`), whose stack is not
   taken yet (the USB connector dropped the phone after root534).
+- root535-547, one fix at a time (each a short boot with the phone cooled; root538 reached 71.6 C with cameracaptured restarting):
+  - the dictionary's nil was `CIPortraitLightingSide`'s output: its CIKL kernel source has 10 parameters, the stitchable function 11,
+    the last a `coreimage::Destination` the AIR lowers to `float2`; gpu58 names a struct argument from its stitching helper
+    (`metal::_stitching_traits_impl<coreimage::Destination>`), and the filter makes an image (root541);
+  - Core Image then refused CCPortrait's kernels ("unsupported type for the parameter 'emulate_sRGB'"): a `coreimage::Sampler` is
+    lowered to several parameters, so the inputs did not line up; gpu59 takes the MSL arguments from the stitching info (one per
+    argument, its type demangled: `constant blurmap_refinement_shader_params&`, `coreimage::Sampler_h`, `half4`, ...) (root543);
+  - cameracaptured then aborted in `+[CIMorphologyProcessor processWithInputs:...]`: `[MPSImageAreaMax apply...] source may not be
+    nil` (root544, crash log). gpu60 drops heap options outside Metal's fields (Core Image asks `0x600200`) instead of refusing the
+    heap; gpu61/62 send each stitched function module once and name a renamed function (`_pf_portraitSpotKernel_1`) by its library
+    symbol in the DAG (`scripts/adrenometal-zzzzzzzzzzz-heap-options.patch`, `...-stitch-dedupe.patch`). The stitching errors are
+    gone (root547); the MPS abort is not, and cameracaptured still restarts every ~30 s.
+  - houjicamtest (root548/549): Core Image renders through the system device give zeros (a constant colour, CIColorControls, a blur,
+    CIMorphologyMaximum, `render:toBitmap:`), and a `CIRenderTask` it waits for did not complete within a minute; root550 (no reset)
+    reached 74 C and the guard parked it. Core Image's own GPU work not completing in a client is the next question.
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).

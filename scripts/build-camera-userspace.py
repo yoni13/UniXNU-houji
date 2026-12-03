@@ -105,7 +105,7 @@ def main():
     (out / f"daemons/{TEST_LABEL}.plist").write_bytes(plistlib.dumps({
         "Label": TEST_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamtest"], "RunAtLoad": True,
         "StartInterval": 600, "UserName": "mobile", "POSIXSpawnType": "Interactive",
-        "StandardErrorPath": "/private/var/tmp/houjicamtest.err"}))
+        "StandardErrorPath": "/private/var/tmp/houjicamtest.err", "EnvironmentVariables": {"NMB_LOG_STDERR": "1"}}))
     (out / f"daemons/{LOG_LABEL}.plist").write_bytes(plistlib.dumps({
         "Label": LOG_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjilog"], "RunAtLoad": True,
         "ProcessType": "Interactive", "Nice": -10, "StandardErrorPath": "/private/var/tmp/houjilog.err"}))

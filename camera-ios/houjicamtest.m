@@ -236,6 +236,32 @@ static void portraitFilterCheck(void) {
     }
 }
 
+// Core Image rendering through the system device, step by step (cameracaptured aborts in CIMorphologyProcessor on a nil MPS source,
+// houji root544-547): a constant colour, a colour kernel, a blur, then the morphology filter, each rendered to one pixel.
+static void ciRenderCheck(void) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    CIContext *context = [CIContext contextWithMTLDevice:device];
+    CIImage *image = [[CIImage imageWithColor:[CIColor colorWithRed:0.5 green:0.4 blue:0.3]] imageByCroppingToRect:CGRectMake(0, 0, 64, 64)];
+    NSArray *steps = @[@[@"constant", image],
+                       @[@"colorControls", [image imageByApplyingFilter:@"CIColorControls" withInputParameters:@{@"inputSaturation": @0.0}]],
+                       @[@"gaussianBlur", [[image imageByApplyingFilter:@"CIGaussianBlur" withInputParameters:@{@"inputRadius": @2.0}] imageByCroppingToRect:image.extent]],
+                       @[@"morphologyMaximum", [[image imageByApplyingFilter:@"CIMorphologyMaximum" withInputParameters:@{@"inputRadius": @3.0}] imageByCroppingToRect:image.extent]]];
+    for (NSArray *step in steps) {
+        logf_("ci render: %s ...", [step[0] UTF8String]);
+        static uint8_t pixels[64 * 64 * 4];
+        memset(pixels, 0, sizeof pixels);
+        CIRenderDestination *destination = [[CIRenderDestination alloc] initWithBitmapData:pixels width:64 height:64 bytesPerRow:256
+                                                                                     format:kCIFormatRGBA8];
+        NSError *error = nil;
+        CIRenderTask *task = [context startTaskToRender:step[1] toDestination:destination error:&error];
+        CIRenderInfo *info = [task waitUntilCompletedAndReturnError:&error];
+        const uint8_t *pixel = pixels + 32 * 256 + 32 * 4;
+        logf_("ci render: %s task %s info %s error %s pixel %u %u %u %u", [step[0] UTF8String], task ? "made" : "nil",
+              info ? [info.description stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String : "nil",
+              error.description.UTF8String ?: "-", pixel[0], pixel[1], pixel[2], pixel[3]);
+    }
+}
+
 int main(int argc, char **argv) {
     // Core Image's log of this process into a file (it reads CI_LOG_FILE once), for the portrait filter check below.
     setenv("CI_LOG_FILE", "/private/var/tmp/houjicamtest-ci.log", 1);
@@ -248,7 +274,7 @@ int main(int argc, char **argv) {
         // PortraitFilters' kernels: cameracaptured's prewarm trapped on _pf_highKey's reflection (houji root524-526). On request only:
         // reading the reflection buffer as its sized entry crashed (root530).
         // What Metal's reflection states for Core Image's own (non-visible) kernels: the shape the plugin gives a visible one.
-        portraitFilterCheck();
+        ciRenderCheck();
         if (argc > 1 && !strcmp(argv[1], "reflection")) {
             NSString *portrait = @"/System/Library/CoreImage/PortraitFilters.cifilter/portrait_filters.metallib";
             reflectionCheck(portrait, @[@"_pf_highKey", @"_pf_kickLightKernel_pos"]);
