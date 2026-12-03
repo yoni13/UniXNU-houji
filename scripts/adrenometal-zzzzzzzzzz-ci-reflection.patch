@@ -9,7 +9,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   return [NSMethodSignature signatureWithObjCTypes:"@@:"];
  }
  // The objects declare their Metal protocols, so a selector they lack can come with the protocol's own signature: a void method takes
-@@ -1622,6 +1623,117 @@
+@@ -1622,6 +1623,120 @@
  - (MTLFunctionOptions)options {return MTLFunctionOptionNone;}
  - (MTLPatchType)patchType {return _handle?(MTLPatchType)nmb_function_patch_type(_handle):MTLPatchTypeNone;}
  - (NSInteger)patchControlPointCount {return _handle?(NSInteger)nmb_function_patch_control_point_count(_handle):0;}
@@ -67,7 +67,10 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 + return types[bare].unsignedIntegerValue;
 +}
 +static id nbTypeDescription(NSString *role,NSString *typeName) {
-+ NSUInteger dataType=[role isEqualToString:@"Texture"]?58:[role isEqualToString:@"Sampler"]?59:[role isEqualToString:@"Pointer"]?60:nbDataTypeNamed(typeName);
++ // A stitchable kernel's `constant T&` / `constant T*` (its stitching helper's type) is a pointer, as Metal states a pointer argument.
++ const BOOL pointer=[typeName hasSuffix:@"&"] || [typeName hasSuffix:@"*"];
++ NSUInteger dataType=[role isEqualToString:@"Texture"]?58:[role isEqualToString:@"Sampler"]||[typeName isEqualToString:@"sampler"]?59:
++                     [role isEqualToString:@"Pointer"]||pointer?60:[typeName hasPrefix:@"texture"]?58:nbDataTypeNamed(typeName);
 + if(!dataType && typeName.length) {
 +  id structType=[objc_getClass("MTLStructTypeInternal") alloc];
 +  SEL make=sel_registerName("initWithMembers:count:typeName:");
@@ -127,19 +130,19 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  @end
  // The target's own accessors of MTLFunctionConstantValues (as the offline frontend reads them); their ABI is checked before any call.
  @interface MTLFunctionConstantValues (NBOriginalConstantAccess)
-@@ -1719,6 +1831,12 @@
+@@ -1718,6 +1833,12 @@
+  }
   NBFunction *function=[NBFunction new];function.handle=handle;function.name=name;function.sourceName=name;function.functionType=(MTLFunctionType)nmb_function_type(handle);
   function.constantsText=text;function.library=self;function.constantValues=snapshot;if(error)*error=nil;return (id<MTLFunction>)function;
- }
++}
 +// _MTLLibrary's form with a pipeline library (Core Image's portrait filters ask for their kernels so, houji root534-536: answered nil,
 +// CIPortraitLightingSide's output was nil and cameracaptured's prewarm aborted on the nil in a dictionary). No pipeline library here.
 +- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values pipelineLibrary:(id)pipelineLibrary
 +                                 error:(NSError **)error {
 + (void)pipelineLibrary;return [self newFunctionWithName:name constantValues:values error:error];
-+}
+ }
  - (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
   NSError *error=nil;id<MTLFunction> function=[self newFunctionWithName:name constantValues:values error:&error];
-  handler(function,error);
 diff --git a/bridge/NativeMetalObjects.h b/bridge/NativeMetalObjects.h
 --- a/bridge/NativeMetalObjects.h
 +++ b/bridge/NativeMetalObjects.h

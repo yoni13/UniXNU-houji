@@ -1,29 +1,92 @@
 diff --git a/crates/metal2vulkan/src/library/function.rs b/crates/metal2vulkan/src/library/function.rs
 --- a/crates/metal2vulkan/src/library/function.rs
 +++ b/crates/metal2vulkan/src/library/function.rs
-@@ -83,6 +83,48 @@
+@@ -83,6 +83,111 @@
      /// the whole module of a wrapper or raw input.
      bitcode: Range<usize>,
      source: EntrySource,
 +}
 +
-+/// houji: the struct a stitching helper's mangled name passes (`_ZN5metal22_stitching_traits_implIN9coreimage11DestinationEE...`:
-+/// `coreimage::Destination`); `None` for a scalar or vector, or a name of another form.
-+fn stitched_struct_name(symbol: &str) -> Option<String> {
++/// houji: the type a stitching helper's mangled name passes (`_ZN5metal22_stitching_traits_implI<T>E...`), as MSL spells it:
++/// `float2`, `half4`, `bool`, `coreimage::Sampler`, `float4x4`, a `constant T&` or `constant T*`; `None` for a form not read here.
++fn stitched_type_name(symbol: &str) -> Option<String> {
 +    let rest = &symbol[symbol.find("_stitching_traits_implI")? + "_stitching_traits_implI".len()..];
-+    let mut rest = rest.strip_prefix('N')?.as_bytes();
-+    let mut parts = Vec::new();
-+    while let Some(&c) = rest.first() {
-+        if c == b'E' {
-+            return (!parts.is_empty()).then(|| parts.join("::"));
-+        }
-+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-+        let length: usize = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
-+        let part = rest.get(digits..digits + length)?;
-+        parts.push(std::str::from_utf8(part).ok()?.to_string());
-+        rest = &rest[digits + length..];
++    demangle_type(rest.as_bytes()).map(|(t, _)| t)
++}
++
++/// One Itanium-mangled type at the start of `m`, and the rest.
++fn demangle_type(m: &[u8]) -> Option<(String, &[u8])> {
++    let scalar = |c: u8| -> Option<&'static str> {
++        Some(match c {
++            b'b' => "bool",
++            b'c' | b'a' => "char",
++            b'h' => "uchar",
++            b's' => "short",
++            b't' => "ushort",
++            b'i' => "int",
++            b'j' => "uint",
++            b'l' => "long",
++            b'm' => "ulong",
++            b'f' => "float",
++            b'd' => "double",
++            _ => return None,
++        })
++    };
++    if let Some(rest) = m.strip_prefix(b"Dh") {
++        return Some(("half".to_string(), rest));
 +    }
-+    None
++    if let Some(rest) = m.strip_prefix(b"Dv") {
++        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
++        let n = std::str::from_utf8(&rest[..digits]).ok()?.to_string();
++        let (element, rest) = demangle_type(rest.get(digits..)?.strip_prefix(b"_")?)?;
++        return Some((format!("{element}{n}"), rest));
++    }
++    for (prefix, form) in [(&b"RU11MTLconstantK"[..], "constant {}&"), (&b"PU11MTLconstantK"[..], "constant {}*"),
++                           (&b"RU9MTLdeviceK"[..], "const device {}&"), (&b"PU9MTLdeviceK"[..], "const device {}*"),
++                           (&b"RU9MTLdevice"[..], "device {}&"), (&b"PU9MTLdevice"[..], "device {}*")] {
++        if let Some(rest) = m.strip_prefix(prefix) {
++            let (inner, rest) = demangle_type(rest)?;
++            return Some((form.replace("{}", &inner), rest));
++        }
++    }
++    if let Some(rest) = m.strip_prefix(b"N") {
++        let mut rest = rest;
++        let mut parts = Vec::new();
++        loop {
++            match rest.first()? {
++                b'E' => return Some((parts.join("::"), &rest[1..])),
++                b'I' => {
++                    // `metal::matrix<T, C, R>`: `IfLi4ELi4EE`.
++                    let (element, r) = demangle_type(&rest[1..])?;
++                    let int = |r: &[u8]| -> Option<(String, usize)> {
++                        let r = r.strip_prefix(b"Li")?;
++                        let digits = r.iter().take_while(|b| b.is_ascii_digit()).count();
++                        (r.get(digits) == Some(&b'E')).then(|| (String::from_utf8_lossy(&r[..digits]).to_string(), digits + 3))
++                    };
++                    let (columns, used) = int(r)?;
++                    let (rows, used2) = int(&r[used..])?;
++                    let r = r.get(used + used2..)?.strip_prefix(b"E")?.strip_prefix(b"E")?;
++                    if parts == ["metal", "matrix"] {
++                        return Some((format!("{element}{columns}x{rows}"), r));
++                    }
++                    return None;
++                }
++                c if c.is_ascii_digit() => {
++                    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
++                    let length: usize = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
++                    parts.push(std::str::from_utf8(rest.get(digits..digits + length)?).ok()?.to_string());
++                    rest = &rest[digits + length..];
++                }
++                _ => return None,
++            }
++        }
++    }
++    if m.first()?.is_ascii_digit() {
++        let digits = m.iter().take_while(|b| b.is_ascii_digit()).count();
++        let length: usize = std::str::from_utf8(&m[..digits]).ok()?.parse().ok()?;
++        return Some((std::str::from_utf8(m.get(digits..digits + length)?).ok()?.to_string(), &m[digits + length..]));
++    }
++    Some((scalar(*m.first()?)?.to_string(), &m[1..]))
 +}
 +
 +/// houji: [`Function::core_image_kernel`]'s answer.
@@ -50,7 +113,7 @@ diff --git a/crates/metal2vulkan/src/library/function.rs b/crates/metal2vulkan/s
  }
  
  /// Where an entry's AIR comes from, with what its compile needs besides the bitcode.
-@@ -495,6 +537,97 @@
+@@ -495,6 +600,105 @@
          crate::reflection::function_reflection(self, &mut m).map(Some)
      }
  
@@ -83,44 +146,52 @@ diff --git a/crates/metal2vulkan/src/library/function.rs b/crates/metal2vulkan/s
 +                    .iter()
 +                    .find(|v| v.name.to_string() == e.name)
 +                    .or(if visible.len() == 1 { visible.first() } else { None });
-+                // A stitchable function's argument passed as a Core Image struct (`coreimage::Destination`) is lowered to its
-+                // member (`air.arg_type_name` float2); its stitching helpers (`metal::_stitching_traits_impl<T>`) still name T.
++                // A stitchable function's MSL arguments are its stitching arguments: an argument passed as a struct
++                // (`coreimage::Sampler`) is lowered to several parameters, so `air.visible_input`s do not line up with them. Each
++                // argument's type is the one its stitching helpers (`metal::_stitching_traits_impl<T>`) name.
 +                let module = &decoded.module;
-+                let struct_name = |a: &crate::air::abi::StitchingArgument| -> Option<String> {
-+                    let helper = a.ty.helpers.iter().flatten().next()?;
++                let helper_type = |t: &crate::air::abi::StitchingType| -> Option<String> {
++                    let helper = t.helpers.iter().flatten().next()?;
 +                    let symbol = module.symbols().as_str(module.func(*helper)?.name)?;
-+                    stitched_struct_name(symbol)
++                    stitched_type_name(symbol)
 +                };
-+                return Ok(function.map(|v| {
-+                    let stitched: Vec<Option<String>> = v
-+                        .stitching
-+                        .as_ref()
-+                        .map(|s| s.arguments.iter().map(|a| struct_name(a)).collect())
-+                        .unwrap_or_default();
-+                    let mut input = 0usize;
-+                    CoreImageKernelInfo {
-+                    params: v
-+                        .params
-+                        .iter()
-+                        .filter_map(|p| match &p.kind {
-+                            crate::air::abi::VisibleParamKind::Input { type_name, name } => {
-+                                let named = stitched.get(input).cloned().flatten();
-+                                input += 1;
-+                                Some(CoreImageParameterInfo {
-+                                    role: "Visible".to_string(),
-+                                    type_name: named.or_else(|| type_name.as_ref().map(ToString::to_string)),
-+                                    name: name.as_ref().map(ToString::to_string),
-+                                })
-+                            }
-+                            crate::air::abi::VisibleParamKind::Padding => None,
-+                        })
-+                        .collect(),
-+                    output_type: v
-+                        .outputs
-+                        .first()
-+                        .and_then(|o| o.type_name.as_ref())
-+                        .map(ToString::to_string),
-+                }}));
++                return Ok(function.map(|v| match &v.stitching {
++                    Some(stitching) => CoreImageKernelInfo {
++                        params: stitching
++                            .arguments
++                            .iter()
++                            .map(|a| CoreImageParameterInfo {
++                                role: "Visible".to_string(),
++                                type_name: helper_type(&a.ty),
++                                name: a.name.as_ref().map(ToString::to_string),
++                            })
++                            .collect(),
++                        output_type: stitching.result.as_ref().and_then(|t| helper_type(t)).or_else(|| {
++                            v.outputs.first().and_then(|o| o.type_name.as_ref()).map(ToString::to_string)
++                        }),
++                    },
++                    None => CoreImageKernelInfo {
++                        params: v
++                            .params
++                            .iter()
++                            .filter_map(|p| match &p.kind {
++                                crate::air::abi::VisibleParamKind::Input { type_name, name } => {
++                                    Some(CoreImageParameterInfo {
++                                        role: "Visible".to_string(),
++                                        type_name: type_name.as_ref().map(ToString::to_string),
++                                        name: name.as_ref().map(ToString::to_string),
++                                    })
++                                }
++                                crate::air::abi::VisibleParamKind::Padding => None,
++                            })
++                            .collect(),
++                        output_type: v
++                            .outputs
++                            .first()
++                            .and_then(|o| o.type_name.as_ref())
++                            .map(ToString::to_string),
++                    },
++                }));
 +            }
 +            Ok(kernel.map(|k| CoreImageKernelInfo {
 +                params: k
