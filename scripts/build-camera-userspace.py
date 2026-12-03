@@ -18,7 +18,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = "org.unixnu.houjicam"
-TEST_LABEL = "org.unixnu.houjicamtest"
+# cameracaptured names a daemon client by its launchd label (root580: "[org.unixnu.houjicamtest]"), and lets a non-standard client
+# run only if that name is on CMCapture's allow-list (see test_info below): the test client's label is the factory tool's.
+TEST_LABEL = "com.apple.fatool"
 LOG_LABEL = "org.unixnu.houjilog"
 XCODE = "/Applications/Xcode_26.6.app/Contents/Developer"
 
