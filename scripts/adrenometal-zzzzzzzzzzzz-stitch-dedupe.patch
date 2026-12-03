@@ -1,0 +1,21 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4780,10 +4780,16 @@
+  auto word=[&](uint32_t v){const uint8_t *b=(const uint8_t *)&v;request.insert(request.end(),b,b+4);};
+  const char *text=dag.UTF8String;
+  word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
+- word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
++ // One module per function: Core Image's portrait filters list a function more than once (separate function objects of one
++ // library function), and the front end refused the second copy ("duplicated symbol '_pf_portraitSpotKernel'", houji root545).
++ NSMutableArray<NSData *> *modules=[NSMutableArray array];
+  for(id function in functions) {
+   NSData *bitcode=[function isKindOfClass:[NBFunction class]]?functionBitcode((NBFunction *)function):nil;
+   if(!bitcode){if(error)*error=nbError([NSString stringWithFormat:@"stitched function %@ has no bitcode here",[function name]]);return nil;}
++  if(![modules containsObject:bitcode])[modules addObject:bitcode];
++ }
++ word(0x6e756d66 /* 'numf' */);word((uint32_t)modules.count);
++ for(NSData *bitcode in modules) {
+   word(0x62697463 /* 'bitc' */);word((uint32_t)bitcode.length);
+   const uint8_t *b=(const uint8_t *)bitcode.bytes;request.insert(request.end(),b,b+bitcode.length);
+  }
