@@ -451,6 +451,10 @@ void captureTele(Rpmh &rpmh) {
               why ? why : "pass-through", route[0] & 0xffff, route[0] >> 16, route[1], route[2]);
         if (why) {r[0] = -15; break;}
         r[0] = 16;
+        // CSIPHY supplies: the QRD gives CSIPHY 3/5 L2I 0.88 V and L3I 1.2 V (sm8650-qrd.dts); L1I and L3I are already up for the DSI and
+        // USB PHYs. Houji's CSIPHY 0/1 pair is not in any reference, so L2I is raised too and, possibly shared, left on.
+        const bool l2i = rpmh.ldo("ldoi2", 880, true);
+        IOLog("HOUJI CAMERA: ldoi2 %s\n", l2i ? "on" : "not in cmd-db");
         const bool wm = vfeWmStart(pa);
         csidConfigure();
         csiphy1Up();
