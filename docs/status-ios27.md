@@ -86,7 +86,11 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   the IFE lite and the first one never ends; the write master writes nothing and no SMMU fault is recorded. The likeliest reading is
   that its first AXI writes do not complete (the CSID then drops the later frames). Mainline also votes the camera NoC path
   (`cam_hf_qtb`: MASTER_CAMNOC_HF to EBI1), which this code does not. 696ab34 turns on the IFE lite's diagnostics (diag sensor
-  status, top debug with the RDI 0 state, bus and WM status) to locate the stall.
+  status, top debug with the RDI 0 state, bus and WM status) to locate the stall. root570 (9c26743): diag sensor status stays 0,
+  top debug 0x60 0x7df -> 0x5de and the RDI 0 nibble of 0x68 5 -> 0, the bus IRQ mask keeps only bits 26-31 (0xdc000000) and its
+  status stays 0, WM 0's address register still holds the start address: no byte moved. root572 (c8566f2, BCM MM1 enabled, the
+  camera NoC port: mainline icc sm8650.c `bcm_mm1` has `qnm_camnoc_hf`): unchanged. Not yet tried: the CAMNOC's own setup (CPAS
+  programs camnoc QoS/flush registers), the IFE lite's CDM/RUP path beyond the CSID's RUP/AUP, and the camera NoC's other votes.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
@@ -203,6 +207,12 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     `-[CIImageProcessorInput metalTexture]` is nil when its region is empty, when it has no IOSurface, when the surface has two or
     more planes (logged), or when Metal's pixel format info for the device says the format is unsupported (logged with the format's
     name, a Core Image error). Seed leanlc102 keeps those errors in houjilog (cameracaptured's errors and faults only).
+  - root571 (leanlc102, cameracaptured on): **0 GPU hangs**, cameracaptured pid 61 stayed up the whole boot (~85 s logged), peak
+    68 C. houjilog still dropped 756 events; no Core Image error was kept. cameracaptured's errors: `BWFigCaptureDeviceVendor
+    _createDevice: Cannot create device without create function!` and `Failed to copy device with ID Default` (houjicamtest:
+    session running 0, 0 frames), `FigM2MController` failing (no `AppleM2ScalerParavirtDriver`: no hardware scaler), so
+    `affineGPUMetalV2` (BT2020), the NRF pyramid stage and CMIPost fail; `CMIStyleEngineProcessor: Unable to create a metal texture
+    cache`; VIS/GVS err -12786; missing person-segmentation networks in /System/Library/ImagingNetworks.
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).
