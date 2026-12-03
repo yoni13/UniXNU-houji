@@ -7,13 +7,26 @@
 #include "SmmuTakeover.h"
 
 extern "C" const char *houji_smmu_route_stream(uint16_t stream, uint64_t dma, uint64_t bytes, uint32_t report[3]);
+extern "C" bool houji_smmu_global_fault(uint32_t out[4], bool clear);
 
 static uint32_t read32(uintptr_t base, unsigned offset) { return *reinterpret_cast<volatile uint32_t *>(base + offset); }
 static void write32(uintptr_t base, unsigned offset, uint32_t value) { *reinterpret_cast<volatile uint32_t *>(base + offset) = value; }
 
+static IOMemoryMap *keep;
+// The global fault state (sGFSR 0x48, sGFSYNR0-2 0x50-0x58): an access from a stream no stream-match group takes (USF) lands here,
+// sGFSYNR1 holding its stream ID. clear: the recorded fault bits are written back (write-one-to-clear).
+extern "C" bool houji_smmu_global_fault(uint32_t out[4], bool clear)
+{
+  out[0] = out[1] = out[2] = out[3] = 0;
+  if (!keep) return false;
+  const uintptr_t smmu = static_cast<uintptr_t>(keep->getVirtualAddress());
+  out[0] = read32(smmu, 0x48); out[1] = read32(smmu, 0x50); out[2] = read32(smmu, 0x54); out[3] = read32(smmu, 0x58);
+  if (clear && out[0]) { write32(smmu, 0x48, out[0]); __asm__ volatile ("dsb sy" ::: "memory"); }
+  return true;
+}
+
 extern "C" const char *houji_smmu_route_stream(uint16_t stream, uint64_t dma, uint64_t bytes, uint32_t report[3])
 {
-  static IOMemoryMap *keep;
   report[0] = report[1] = report[2] = 0;
   if (!keep) {
     IODeviceMemory *memory = IODeviceMemory::withRange(0x15000000ULL, 0xd0000);

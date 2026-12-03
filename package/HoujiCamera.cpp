@@ -26,6 +26,7 @@
 // complete), [9] cells with a device
 extern "C" {volatile int32_t native_camera_stats[10];}
 extern "C" const char *houji_smmu_route_stream(uint16_t stream, uint64_t dma, uint64_t bytes, uint32_t report[3]);
+extern "C" bool houji_smmu_global_fault(uint32_t out[4], bool clear);
 
 namespace {
 volatile int32_t *const cs = native_camera_stats;
@@ -453,11 +454,20 @@ void captureTele(Rpmh &rpmh) {
         const uint64_t pa = md->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
         memset(va, 0, kCaptureBytes);
         cleanInvalidate(va, kCaptureBytes);
-        uint32_t route[3] = {};
-        const char *why = houji_smmu_route_stream(kCameraStream, pa, kCaptureBytes, route);
-        IOLog("HOUJI CAMERA: buffer pa %llx, SMMU stream %x: %s (slot %u bank %u cbar %08x sctlr %08x)\n", (unsigned long long)pa, kCameraStream,
-              why ? why : "pass-through", route[0] & 0xffff, route[0] >> 16, route[1], route[2]);
+        // Both streams of the binding's <0x800 0x20> (0x800 and 0x820): which of them the IFE lite writes on is not in any reference.
+        const char *why = nullptr;
+        const uint16_t streams[2] = {kCameraStream, (uint16_t)(kCameraStream | 0x20)};
+        for (uint16_t stream : streams) {
+            uint32_t route[3] = {};
+            why = houji_smmu_route_stream(stream, pa, kCaptureBytes, route);
+            IOLog("HOUJI CAMERA: buffer pa %llx, SMMU stream %x: %s (slot %u bank %u cbar %08x sctlr %08x)\n", (unsigned long long)pa, stream,
+                  why ? why : "pass-through", route[0] & 0xffff, route[0] >> 16, route[1], route[2]);
+            if (why) break;
+        }
         if (why) {r[0] = -15; break;}
+        uint32_t gf[4];
+        houji_smmu_global_fault(gf, true);
+        IOLog("HOUJI CAMERA: SMMU global fault before: sGFSR %08x syn %08x %08x %08x (cleared)\n", gf[0], gf[1], gf[2], gf[3]);
         r[0] = 16;
         // CSIPHY supplies: the QRD gives CSIPHY 3/5 L2I 0.88 V and L3I 1.2 V (sm8650-qrd.dts); L1I and L3I are already up for the DSI and
         // USB PHYs. Houji's CSIPHY 0/1 pair is not in any reference, so L2I is raised too and, possibly shared, left on.
@@ -490,6 +500,9 @@ void captureTele(Rpmh &rpmh) {
               " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248), (unsigned)csid(0x218),
               (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c), phy[0], phy[1],
               phy[2], phy[3], phy[4], phy[5], phy[6], phy[7], phy[8], phy[9], phy[10]);
+        houji_smmu_global_fault(gf, false);
+        IOLog("HOUJI CAMERA: SMMU global fault after: sGFSR %08x syn %08x stream-id %08x %08x; WM0 cfg %08x addr %08x, VFE lite %08x %08x\n",
+              gf[0], gf[1], gf[2], gf[3], (unsigned)vfe(kWm0), (unsigned)vfe(kWm0 + 0x04), (unsigned)vfe(0x0), (unsigned)vfe(0x4));
         write16(kTeleAddr, 0x0100, 0x00, 1);
         IOSleep(50);
         r[2] = (int32_t)csid(0x9c); r[3] = (int32_t)csid(0x8c); r[4] = (int32_t)csid(0x520); r[5] = (int32_t)csid(0x524);
