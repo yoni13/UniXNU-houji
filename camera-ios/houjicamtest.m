@@ -354,10 +354,13 @@ int main(int argc, char **argv) {
             }];
         [session startRunning];
         logf_("session running: %d", session.isRunning);
-        for (int i = 0; i < 40; ++i) {
+        // cameracaptured builds the session's graph only after its start-up prewarm (about 50 s after the start, root585): wait up to
+        // 180 s, done after 60 frames.
+        for (int i = 0; i < 180 && sink.frames < 60; ++i) {
             [NSThread sleepForTimeInterval:1];
             if (i % 10 == 9) logf_("after %d s: %u frames, running %d", i + 1, sink.frames, session.isRunning);
         }
+        logf_("done: %u frames", sink.frames);
         [session stopRunning];
     }
     return 0;
