@@ -139,6 +139,19 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     (multi-plane surface, unsupported format); gpu71 (c94ca63) logs the input's region, surface and format when it is nil.
   - houjilog drops many events under load (825 "dropped" in root585): its filters keep cameracaptured's errors and the info lines
     about sessions, graphs, streams, sources and starts, and the cmio subsystem.
+  - root587-589 (gpu71-73, diagnostics in the plugin): the nil input is a plain 132x256 `'2C0h'` IOSurface (Core Image's RGh, Metal
+    RG16Float, whose format info passes) with no cached texture; the plugin's `newTextureWithDescriptor:iosurface:plane:` is never
+    called (no surface refusal logged). `_CIMetalTextureCreateFromPaddedIOSurface` refuses it first: the surface's row is 544 bytes
+    and the device answered 64 for `iosurfaceReadOnlyTextureAlignmentBytes` (16 for `iosurfaceTextureAlignmentBytes`, 2D limit
+    16384x16384). The plugin answered the read-only alignment with the linear alignment of RGBA16Float (64).
+  - Fix (84f2d34, `adrenometal-zzzzzzzzzzzzzzzz-iosurface-alignment.patch`, gpu74): the read-only alignment is the IOSurface one
+    (16). root590: no nil texture, no MPSImageAreaMax abort.
+  - root590: cameracaptured still restarts every ~30 s, with nothing in its stderr. Each instance dies as the kernel logs
+    `process cameracaptured[N] crossed memory high watermark (150 MB)`: the `InactiveHardMemoryLimit` of its entry in
+    `com.apple.jetsamproperties.D93.plist` (ActiveSoft 4310 MB, priority 140). It counts as inactive while a session runs, so
+    memorystatus kills it at 150 MB (a fatal limit prints no "exceeded mem limit" line, unlike lsd's non-fatal one). Its graph
+    (~50 s after the session starts) is never reached. root591: houjicamtest logs its band, state, limits, dirty flags and
+    footprint every 5 s, and raises the inactive limit of each instance (a test stand-in until the inactive state is explained).
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
