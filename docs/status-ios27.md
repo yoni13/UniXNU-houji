@@ -125,6 +125,20 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   label did not change it, root580/581). Test stand-in only: houjicamtest is signed and labelled `com.apple.fatool` (a factory tool
   this image does not ship; build-camera-userspace.py checks no job has the label). root582: no interruption any more; the session
   fails to start with AVFoundation -11800 / OSStatus -16401, not yet traced.
+  - root583 (houjicamtest: input-priority preset with the device's 1280x720 420v format, stabilisation off): the -16401 is
+    `FigCaptureSessionParsedConfiguration.m:1445` err -12780 in `-[FigCaptureSessionParsedConfiguration
+    _parseConfiguration:clientSetsUserInitiatedCaptureRequestTime:restrictions:]`: a connection whose media type is not in the
+    restrictions' `allowedConnectionMediaTypes`. A non-standard client gets restrictions only with the
+    `...nonstandard-client.allowed-media-types` entitlement, a dictionary keyed by AVMediaType constant names (facemetricsd:
+    {AVMediaTypeMetadataObject: [AVMetadataObjectTypeTrackedFaces]}); dockaccessoryd has none. houjicamtest's array ["vide"] admitted
+    no connection; without the entitlement (root584) **the session runs** (`AVCaptureSessionDidStartRunningNotification`, running 1).
+  - root584-586: no frames; houjicamd is never asked to start its stream. cameracaptured builds the session's camera source pipeline
+    only after its start-up prewarm (`FigCaptureCameraSourcePipeline` ~50 s after the session started, root585), and it restarts every
+    ~30 s (the MPSImageAreaMax nil-source abort): within 180 s (root586) no instance got as far as starting the extension's stream.
+    The abort is the blocker: `-[CIImageProcessorInput metalTexture]` is nil with no Core Image log, so neither of its logged cases
+    (multi-plane surface, unsupported format); gpu71 (c94ca63) logs the input's region, surface and format when it is nil.
+  - houjilog drops many events under load (825 "dropped" in root585): its filters keep cameracaptured's errors and the info lines
+    about sessions, graphs, streams, sources and starts, and the cmio subsystem.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
