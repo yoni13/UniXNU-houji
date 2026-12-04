@@ -45,7 +45,7 @@ static void watchCameracaptured(void) {
         procRusage = (int (*)(int, int, void *))dlsym(RTLD_DEFAULT, "proc_pid_rusage");
         procGetDirty = (int (*)(int, uint32_t *))dlsym(RTLD_DEFAULT, "proc_get_dirty");
     }
-    static HCTPriorityEntry entries[4096];
+    static HCTPriorityEntry entries[2048];   // memorystatus_control refuses buffers over 64 KiB (MEMORYSTATUS_BUFFERSIZE_MAX; root591 EINVAL)
     const int bytes = memorystatus_control(1, 0, 0, entries, sizeof entries);   // MEMORYSTATUS_CMD_GET_PRIORITY_LIST
     if (bytes <= 0) { logf_("jetsam: priority list %d (errno %d)", bytes, errno); return; }
     for (int i = 0; i < bytes / (int)sizeof(HCTPriorityEntry); ++i) {
