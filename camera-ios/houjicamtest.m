@@ -327,7 +327,8 @@ int main(int argc, char **argv) {
         // PortraitFilters' kernels: cameracaptured's prewarm trapped on _pf_highKey's reflection (houji root524-526). On request only:
         // reading the reflection buffer as its sized entry crashed (root530).
         // What Metal's reflection states for Core Image's own (non-visible) kernels: the shape the plugin gives a visible one.
-        ciRenderCheck();
+        const BOOL rediscovering = argc > 1 && !strcmp(argv[1], "rediscover");
+        if (!rediscovering) ciRenderCheck();
         if (argc > 1 && !strcmp(argv[1], "reflection")) {
             NSString *portrait = @"/System/Library/CoreImage/PortraitFilters.cifilter/portrait_filters.metallib";
             reflectionCheck(portrait, @[@"_pf_highKey", @"_pf_kickLightKernel_pos"]);
@@ -355,6 +356,13 @@ int main(int argc, char **argv) {
             if ([d hasMediaType:AVMediaTypeVideo]) connected = d;
         }];
         for (int attempt = 0; attempt < 40 && !chosen; ++attempt) {
+            // cameracaptured publishes houjicamd's device 2-20 s after connecting to it; a process that first asked before then never
+            // saw it, in fresh or kept discovery sessions (houji root592, root595). A new process asks afresh: re-executed once.
+            if (attempt == 10 && !rediscovering) {
+                logf_("no device after 30 s: re-executing to ask again");
+                execv("/usr/libexec/unixnu-houjicamtest", (char *[]){"unixnu-houjicamtest", "rediscover", NULL});
+                logf_("re-exec failed: %d", errno);
+            }
             // houjicamd's device ID; AVFoundation names a CoreMediaIO extension device by it.
             for (NSString *uid in @[@"6B6F7568-6A69-4361-6D65-726154656C65", @"6b6f7568-6a69-4361-6d65-726154656c65"]) {
                 AVCaptureDevice *d = [AVCaptureDevice deviceWithUniqueID:uid];
