@@ -152,6 +152,21 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     memorystatus kills it at 150 MB (a fatal limit prints no "exceeded mem limit" line, unlike lsd's non-fatal one). Its graph
     (~50 s after the session starts) is never reached. root591: houjicamtest logs its band, state, limits, dirty flags and
     footprint every 5 s, and raises the inactive limit of each instance (a test stand-in until the inactive state is explained).
+  - root591: the console's `vm` counted 6 per-process-limit kills; cameracaptured held 169 MiB of GPU buffer objects. houjicamtest's
+    priority-list read failed (EINVAL: memorystatus_control takes at most 64 KiB, MEMORYSTATUS_BUFFERSIZE_MAX).
+  - root592-596: cameracaptured is dirty-tracked (memorystatus state 0x8): clean it is inactive (150 MB fatal), dirty (0x5) active
+    (4310 MB soft); it toggles between the two. With its inactive limit raised it stayed up whole boots (footprint 280-420 MB, of
+    which ~314 MiB GPU buffer objects).
+  - Device discovery races cameracaptured's publication of houjicamd's device (2-20 s after it connects): a client that asked first
+    saw no device for 120 s, in fresh or kept discovery sessions (root592, root595). houjicamtest re-executes itself after 30 s.
+  - root594: a stackshot of cameracaptured during its silence shows every thread idle (nothing hung). houjilog streamed debug
+    messages and diagnosticd dropped ~1650 events; with info only (b695a35) ~650.
+  - root596: **the graph build fails**. ~40 s after StartRunning, `BWFigCaptureStream` sets `VideoOutputHandlers` on the CMIO
+    extension stream with {PrimaryScaler, Depth}; `CMIOExtensionFigCaptureStreamSetProperty` returns -12780 for any of SecondaryScaler,
+    Raw, HueMap, ProResRaw, StillImageIntermediateTap, StillImageQuadra, StillImageRaw, Depth, PointCloud. The source pipeline
+    tears the graph down and the session goes back to Idle, so houjicamd's stream is never started. `csp_configureMultiStreamCameraNode`
+    enables the depth output when the depth type is 1 or 2 and a flag from `_buildMultiStreamCameraSourcePipeline` is set; which
+    configuration sets them is being traced.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
