@@ -75,7 +75,9 @@ int main(void) {
                 put([NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
                      [event subsystem] ?: @"-", [event category] ?: @"-", message]);
             }];
-            [stream setFlags:0x3];  // info and debug messages too
+            // Info messages too, not debug: streaming debug made diagnosticd drop ~1650 events a boot (houji root593/594), among them
+            // cameracaptured's default lines on why its session graph never ran.
+            [stream setFlags:0x1];
             [stream activate];
             put(@"houjilog streaming");
         }];
