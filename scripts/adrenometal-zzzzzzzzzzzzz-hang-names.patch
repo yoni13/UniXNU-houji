@@ -10,7 +10,22 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  // The render server does not get past the loss of its GPU context: CoreAnimation keeps submitting to the dead context and
  // the display shows the surfaces it composed last until backboardd restarts (the hang's evidence is in the host's KGSL log
  // and the context's loss mask, not here). End it once its completed handlers have seen the error; launchd starts it
-@@ -1976,6 +1976,7 @@
+@@ -648,6 +648,14 @@
+                    d?(uint32_t)d.pixelFormat:0,offset,row,surface?IOSurfaceGetAllocSize(surface):0,d?d.width:0,d?d.height:0,
+                    surface?IOSurfaceGetWidth(surface):0,surface?IOSurfaceGetHeight(surface):0,textureRotation(d),textureFlag(d,"framebufferOnly")};
+  std::lock_guard<std::mutex> lock(gProblemLock);gSurfaceLastRefusal=r;
++ // NMB_LOG_STDERR: each refusal too (the first 40). Core Image's CreateNewMTLTexture got nil for a '2C0h' (RGh) intermediate in
++ // cameracaptured, so its morphology processor gave MPS a nil source and aborted (houji root587), with nothing logged.
++ static std::atomic<int> told{0};
++ if(logToStderr() && told.fetch_add(1)<40)
++  fprintf(stderr,"%s: native-metal: surface texture refused at step %u: surface %08x %ux%u, %u planes (plane %u), texture format %u %llux%llu,"
++          " offset %llu row %llu alloc %llu\n",getprogname(),step,r.format,(unsigned)r.surfaceWidth,(unsigned)r.surfaceHeight,
++          r.planes,r.plane,r.pixelFormat,(unsigned long long)r.width,(unsigned long long)r.height,(unsigned long long)offset,
++          (unsigned long long)row,(unsigned long long)r.allocation);
+ }
+ static void noteFormat(uint32_t format,bool made) {
+  std::lock_guard<std::mutex> lock(gProblemLock);
+@@ -1976,6 +1984,7 @@
  }
  @interface NBComputePipeline : NBObject
  @property(nonatomic) NmbComputePipeline *handle;
@@ -18,7 +33,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  @end
  @implementation NBComputePipeline
  - (void)dealloc {DetailSpan timing(10,(uintptr_t)_handle);nmb_compute_pipeline_release(_handle);}
-@@ -1984,6 +1985,7 @@
+@@ -1984,6 +1993,7 @@
  @end
  @interface NBRenderPipeline : NBObject
  @property(nonatomic) NmbRenderPipeline *handle;
@@ -26,7 +41,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  @property(nonatomic,copy) NSString *dumpInfo;   // NATIVE_METAL_DUMP_CB: its functions, formats and vertex layout
  @property(nonatomic) uint32_t stateFormat;   // its colour 0 pixel format (the DF rows)
  @end
-@@ -2181,6 +2183,10 @@
+@@ -2181,6 +2191,10 @@
  @property(nonatomic) BOOL dumpReadback;
  @property(nonatomic,strong) NBTexture *wallpaperOutput;
  @property(nonatomic,strong) NSMutableArray<NSString *> *dumpLog;   // its passes and first draws, as encoded (NBEncoder dumpDraw:)
@@ -37,7 +52,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  - (void)refuse:(NSString *)what;
  @end
  // Diagnostic isolation: a completed wallpaper output remains visible while later
-@@ -2675,21 +2681,51 @@
+@@ -2675,21 +2689,51 @@
  }
  @end
  
@@ -93,7 +108,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  - (void)setTextures:(const id<MTLTexture> __unsafe_unretained [])t withRange:(NSRange)r {
   for(NSUInteger k=0;k<r.length;k++)[self texture:t[k] index:r.location+k stage:0];
  }
-@@ -2702,9 +2738,14 @@
+@@ -2702,9 +2746,14 @@
   for(NSUInteger k=0;k<r.length;k++)[self sampler:s[k] lodMin:a[k] max:b[k] index:r.location+k stage:0];
  }
  - (void)setThreadgroupMemoryLength:(NSUInteger)n atIndex:(NSUInteger)i {
@@ -108,7 +123,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   gDispatches++;self.commandBuffer->encodedWork.dispatches++;
   const std::array<uint64_t,3> s={size.width,size.height,size.depth},g={group.width,group.height,group.depth};
   ENCODE([self check:nmb_compute_dispatch(self.handle,s.data(),g.data(),threads) what:"dispatch"]);
-@@ -2763,6 +2804,7 @@
+@@ -2763,6 +2812,7 @@
   if(dumpRange().first)self.dumpPipeline=state;
   noteFormats(self.passKey|((uint64_t)((NBRenderPipeline *)state).stateFormat<<32));
   if(gDrawStats)[self noteState:kDSPipeline key:0 object:(__bridge const void *)state value:0];
@@ -116,7 +131,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   ENCODE([self check:nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle]) what:"setRenderPipelineState"]);
  }
  - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:1];}
-@@ -3305,6 +3347,13 @@
+@@ -3305,6 +3355,13 @@
  - (void)setProtectionOptions:(uint64_t)options {if(options)[self refuse:[NSString stringWithFormat:@"protection options 0x%llx",options]];}
  - (void)refuse:(NSString *)what {
   if(!self.encodeFailure){self.encodeFailure=what;NBLOG(@"native-metal: command buffer refused: %@",what);}
@@ -130,7 +145,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (MTLCommandBufferStatus)status {
   if(self.failedLocally)return MTLCommandBufferStatusError;
-@@ -3520,6 +3569,18 @@
+@@ -3520,6 +3577,18 @@
  - (void)event:(id<MTLEvent>)event value:(uint64_t)value signal:(bool)signal {
   if(![(id)event isKindOfClass:[NBEvent class]]){[self refuse:@"foreign event"];return;}
   if(self.committed){[self refuse:@"event encoded after commit"];return;}
@@ -149,7 +164,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   ENCODE(NmbEvent *handle=[(NBEvent *)event handle];
          if(!(signal?nmb_command_buffer_signal_event(self->_handle,handle,value):nmb_command_buffer_wait_event(self->_handle,handle,value)))
           [self refuse:[NSString stringWithFormat:@"%s: %@",signal?"encodeSignalEvent":"encodeWaitForEvent",lastError()]]);
-@@ -3599,6 +3660,18 @@
+@@ -3599,6 +3668,18 @@
   }
   // The runtime reports Vulkan's DeviceLost as Metal's code 11 (see -error).
   const bool lost=!self.failedLocally && nmb_command_buffer_metal_error_code(_handle)==11;
@@ -168,7 +183,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   void (^run)(void)=^{
    frontStage(self->traceNumber,self.commitIndex,12);
    DetailCommandScope commandScope(self->traceNumber);
-@@ -3615,6 +3688,10 @@
+@@ -3615,6 +3696,10 @@
   if(self.committed){NBLOG(@"native-metal: commit twice");return;}
   self.committed=YES;
   self.committedUs=nowUs();
@@ -179,7 +194,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   commitCpu=threadCpuUs();commitTid=threadIdLow();
   {
    std::lock_guard<std::mutex> lock(gCommitLock);
-@@ -4355,7 +4432,9 @@
+@@ -4355,7 +4440,9 @@
    NSString *why=lastError();
    uint64_t answer[2]={0,0};
    (void)nmb_device_heap_texture_size_and_align(gDevice,&descriptor,answer);
@@ -190,7 +205,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
          (unsigned long)d.pixelFormat,(unsigned long)d.width,(unsigned long)d.height,(unsigned long)d.mipmapLevelCount,
          (unsigned long)_heapType,(unsigned long long)answer[0],(unsigned long long)answer[1],(unsigned long)nmb_heap_size(_handle),
          (unsigned long)nmb_heap_used_size(_handle),(unsigned long)nmb_heap_max_available_size(_handle,answer[1]?answer[1]:1));
-@@ -4856,13 +4935,15 @@
+@@ -4856,13 +4943,15 @@
   if(!handle) {
    NBFunction *f=(NBFunction *)function;
    noteProblem([NSString stringWithFormat:@"compute %@ k=%s: %@",f.name,f.constantsText.c_str(),lastError()]);
@@ -207,7 +222,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
                                                         reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
-@@ -4883,10 +4964,12 @@
+@@ -4883,10 +4972,12 @@
   if(!handle) {
    NBFunction *f=(NBFunction *)d.computeFunction;
    noteProblem([NSString stringWithFormat:@"compute %@ k=%s: %@",f.name,f.constantsText.c_str(),lastError()]);
@@ -220,7 +235,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(error)*error=nil;return (id<MTLComputePipelineState>)state;
  }
  // iPadOS 27's QuartzCore builds its backdrop compute pipelines (Liquid Glass luma, backdrop capture) with this short form: unanswered, the
-@@ -4971,6 +5054,7 @@
+@@ -4971,6 +5062,7 @@
    return nil;
   }
   NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;state.stateFormat=(uint32_t)d.colorAttachments[0].pixelFormat;gPipelines++;if(error)*error=nil;
@@ -228,11 +243,10 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
   return (id<MTLRenderPipelineState>)state;
  }
-@@ -5292,6 +5376,32 @@
-  if(nmb_system_cache_open(reader,owners,count)){gSystemCacheState=1;gSystemCacheText=reader;return true;}
+@@ -5293,6 +5385,32 @@
   gSystemCacheState=3;gSystemCacheText=nmb_last_error();
   return false;
-+}
+ }
 +// NMB_LOG_STDERR: why -[CIImageProcessorInput metalTexture] answers nil. cameracaptured's CIMorphologyProcessor passed such a nil input
 +// to MPSImageAreaMax and aborted every ~30 s (houji root569/586). The method answers nil for an empty region, no IOSurface, a surface of
 +// two or more planes, or a format Metal's info calls unsupported (24B156 CoreImage: region at +0x8, the surface at +0x28, the cached
@@ -258,10 +272,11 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 + Class inputClass=NSClassFromString(@"CIImageProcessorInput");
 + Method method=inputClass?class_getInstanceMethod(inputClass,sel_registerName("metalTexture")):nullptr;
 + if(method)gProcessorInputMetalTexture=method_setImplementation(method,(IMP)processorInputMetalTexture);
- }
++}
  extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
   if(gDeviceObject)return gDeviceObject;
-@@ -5305,6 +5415,7 @@
+  gMissing=missing;gInFlight=[NSMutableSet set];
+@@ -5305,6 +5423,7 @@
    nmb_gpu_diagnostic_hook(frameRuntime);
   }
   if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
