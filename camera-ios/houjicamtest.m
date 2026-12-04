@@ -13,6 +13,9 @@
 #include <stdarg.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <sys/resource.h>
 
 int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t size);
 static FILE *gLog;
@@ -22,6 +25,50 @@ static void logf_(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     fprintf(gLog, "%.3f ", CFAbsoluteTimeGetCurrent()); vfprintf(gLog, fmt, ap); fputc('\n', gLog); fflush(gLog);
     va_end(ap);
+}
+
+// cameracaptured's jetsam state, every 5 s: it died every ~30 s on crossing 150 MB (houji root590), the InactiveHardMemoryLimit of
+// com.apple.jetsamproperties.D93.plist (ActiveSoft 4310 MB), so it counted as inactive while a session ran. Logged: the priority band,
+// the memorystatus state (0x8 dirty-tracked, 0x10 idle exit, 0x20 dirty, 0x40 priority assertion), the current limit, the active and
+// inactive limits (attr 1 = fatal), the dirty flags and the footprint. Then, as a test-harness stand-in until the inactive state is
+// explained, each new cameracaptured gets an inactive limit of 1536 MB (fatal), so its graph can be built and the stream started.
+typedef struct { int32_t pid, priority; uint64_t userData; int32_t limit; uint32_t state; } HCTPriorityEntry;
+typedef struct { int32_t active; uint32_t activeAttr; int32_t inactive; uint32_t inactiveAttr; } HCTMemlimits;
+static void watchCameracaptured(void) {
+    static int (*procName)(int, void *, uint32_t);
+    static int (*procRusage)(int, int, void *);
+    static int (*procGetDirty)(int, uint32_t *);
+    static int raised[64];
+    static unsigned raisedCount;
+    if (!procName) {
+        procName = (int (*)(int, void *, uint32_t))dlsym(RTLD_DEFAULT, "proc_name");
+        procRusage = (int (*)(int, int, void *))dlsym(RTLD_DEFAULT, "proc_pid_rusage");
+        procGetDirty = (int (*)(int, uint32_t *))dlsym(RTLD_DEFAULT, "proc_get_dirty");
+    }
+    static HCTPriorityEntry entries[4096];
+    const int bytes = memorystatus_control(1, 0, 0, entries, sizeof entries);   // MEMORYSTATUS_CMD_GET_PRIORITY_LIST
+    if (bytes <= 0) { logf_("jetsam: priority list %d (errno %d)", bytes, errno); return; }
+    for (int i = 0; i < bytes / (int)sizeof(HCTPriorityEntry); ++i) {
+        char name[64] = "";
+        if (!procName || procName(entries[i].pid, name, sizeof name) <= 0 || strcmp(name, "cameracaptured")) continue;
+        const int pid = entries[i].pid;
+        HCTMemlimits limits = {0};
+        const int got = memorystatus_control(8, pid, 0, &limits, sizeof limits);   // MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES
+        uint32_t dirty = 0;
+        const int dirtyResult = procGetDirty ? procGetDirty(pid, &dirty) : -2;
+        struct rusage_info_v0 usage = {0};
+        const int usageResult = procRusage ? procRusage(pid, RUSAGE_INFO_V0, &usage) : -2;
+        logf_("jetsam: cameracaptured %d band %d state 0x%x limit %d MB, active %d/%u inactive %d/%u (%d), dirty 0x%x (%d), footprint %llu MB (%d)",
+              pid, entries[i].priority, entries[i].state, entries[i].limit, limits.active, limits.activeAttr, limits.inactive,
+              limits.inactiveAttr, got, dirty, dirtyResult, (unsigned long long)(usage.ri_phys_footprint >> 20), usageResult);
+        BOOL seen = NO;
+        for (unsigned k = 0; k < raisedCount; ++k) if (raised[k] == pid) seen = YES;
+        if (seen || got != 0 || raisedCount >= 64) continue;
+        raised[raisedCount++] = pid;
+        HCTMemlimits wanted = {limits.active, limits.activeAttr, 1536, 1};
+        const int set = memorystatus_control(7, pid, 0, &wanted, sizeof wanted);   // MEMORYSTATUS_CMD_SET_MEMLIMIT_PROPERTIES
+        logf_("jetsam: cameracaptured %d inactive limit 1536 MB (test stand-in): %d (errno %d)", pid, set, set ? errno : 0);
+    }
 }
 
 @interface HCTSink : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
@@ -271,6 +318,12 @@ int main(int argc, char **argv) {
         struct { int32_t active; uint32_t activeAttr; int32_t inactive; uint32_t inactiveAttr; } limits = {512, 1, 512, 1};
         const int limited = memorystatus_control(7, getpid(), 0, &limits, sizeof limits);
         logf_("houjicamtest memory limit 512 MB: %d", limited);
+        static dispatch_source_t jetsamTimer;
+        jetsamTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                               dispatch_queue_create("houjicamtest.jetsam", DISPATCH_QUEUE_SERIAL));
+        dispatch_source_set_timer(jetsamTimer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, NSEC_PER_SEC / 10);
+        dispatch_source_set_event_handler(jetsamTimer, ^{ watchCameracaptured(); });
+        dispatch_resume(jetsamTimer);
         // PortraitFilters' kernels: cameracaptured's prewarm trapped on _pf_highKey's reflection (houji root524-526). On request only:
         // reading the reflection buffer as its sized entry crashed (root530).
         // What Metal's reflection states for Core Image's own (non-visible) kernels: the shape the plugin gives a visible one.
