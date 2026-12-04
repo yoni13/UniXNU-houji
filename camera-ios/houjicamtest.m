@@ -341,7 +341,20 @@ int main(int argc, char **argv) {
                            AVCaptureDeviceTypeBuiltInDualWideCamera, AVCaptureDeviceTypeBuiltInTripleCamera,
                            AVCaptureDeviceTypeContinuityCamera];
         AVCaptureDevice *chosen = nil;
-        for (int attempt = 0; attempt < 20 && !chosen; ++attempt) {
+        // One discovery session for the whole wait, and the connection notification: houjicamd's device is published ~16 s after
+        // cameracaptured connects to it, and a client that asked before then saw no device in fresh discovery sessions for 60 s
+        // (houji root588, root592: first query 2 s before the device appeared).
+        AVCaptureDeviceDiscoverySession *discovery =
+            [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo
+                                                                    position:AVCaptureDevicePositionUnspecified];
+        __block AVCaptureDevice *connected = nil;
+        [[NSNotificationCenter defaultCenter] addObserverForName:AVCaptureDeviceWasConnectedNotification object:nil queue:nil
+                                                      usingBlock:^(NSNotification *note) {
+            AVCaptureDevice *d = note.object;
+            logf_("device connected: %s (%s)", d.localizedName.UTF8String, d.uniqueID.UTF8String);
+            if ([d hasMediaType:AVMediaTypeVideo]) connected = d;
+        }];
+        for (int attempt = 0; attempt < 40 && !chosen; ++attempt) {
             // houjicamd's device ID; AVFoundation names a CoreMediaIO extension device by it.
             for (NSString *uid in @[@"6B6F7568-6A69-4361-6D65-726154656C65", @"6b6f7568-6a69-4361-6d65-726154656c65"]) {
                 AVCaptureDevice *d = [AVCaptureDevice deviceWithUniqueID:uid];
@@ -350,9 +363,6 @@ int main(int argc, char **argv) {
                 if (d && !chosen) chosen = d;
             }
             if (chosen) break;
-            AVCaptureDeviceDiscoverySession *discovery =
-                [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo
-                                                                        position:AVCaptureDevicePositionUnspecified];
             logf_("attempt %d: %lu devices", attempt, (unsigned long)discovery.devices.count);
             for (AVCaptureDevice *d in discovery.devices) {
                 logf_("  device %s (%s) type %s, model %s, manufacturer %s, position %ld, %lu formats", d.localizedName.UTF8String,
@@ -362,7 +372,8 @@ int main(int argc, char **argv) {
             }
             // With no ISP cameras, cameracaptured publishes houjicamd's device as the default built-in one ("Back Camera").
             if (!chosen) chosen = discovery.devices.firstObject;
-            if (!chosen) [NSThread sleepForTimeInterval:3];
+            if (!chosen) chosen = connected;
+            if (!chosen) [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3]];
         }
         if (!chosen) { logf_("no capture device"); return 1; }
         logf_("using %s (%s)", chosen.localizedName.UTF8String, chosen.uniqueID.UTF8String);
