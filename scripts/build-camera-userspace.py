@@ -98,7 +98,9 @@ def main():
         # error (root575). The selectors are in CMCapture/AVFoundation (dyld shared cache strings).
         "com.apple.private.avfoundation.capture.allow": True,
         "com.apple.private.avfoundation.capture.nonstandard-client.allow": True,
-        "com.apple.private.avfoundation.capture.nonstandard-client.allowed-media-types": ["vide"],
+        # No allowed-media-types, as dockaccessoryd: with it (a dictionary keyed by AVMediaType constant names, facemetricsd's
+        # {AVMediaTypeMetadataObject: [...]}) the session admits only those connections; root583's array ["vide"] admitted none
+        # (FigCaptureSessionParsedConfiguration -12780, session -16401).
         "com.apple.private.avfoundation.background-camera-access": True,
         "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient"]}))
     daemon_hash = build(camera / "houjicamd.m", out / "bin/unixnu-houjicamd", include, info, daemon_ent, LABEL)
