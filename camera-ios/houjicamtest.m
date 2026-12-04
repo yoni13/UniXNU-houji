@@ -354,8 +354,10 @@ int main(int argc, char **argv) {
             }];
         [session startRunning];
         logf_("session running: %d", session.isRunning);
-        for (int i = 0; i < 20; ++i) { [NSThread sleepForTimeInterval:1]; }
-        logf_("after 20 s: %u frames", sink.frames);
+        for (int i = 0; i < 40; ++i) {
+            [NSThread sleepForTimeInterval:1];
+            if (i % 10 == 9) logf_("after %d s: %u frames, running %d", i + 1, sink.frames, session.isRunning);
+        }
         [session stopRunning];
     }
     return 0;

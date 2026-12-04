@@ -66,10 +66,11 @@ int main(void) {
                 // client's CFPrefs and CFBundle debug lines are filtered out by the predicate (they made diagnosticd drop 756 events).
                 NSString *message = [event composedMessage] ?: @"";
                 // Its info lines about the capture session and its graph are kept too (what a -16401 session failure comes from).
-                if ([[event process] isEqualToString:@"cameracaptured"] &&
-                    ([event logType] == 2 || ([event logType] == 1 && [message rangeOfString:@"Session"].location == NSNotFound &&
-                                              [message rangeOfString:@"raph"].location == NSNotFound &&
-                                              [message rangeOfString:@"err"].location == NSNotFound))) return;
+                // cmio lines (the extension stream's start and stop) at every level but debug.
+                BOOL keepInfo = [[event subsystem] hasPrefix:@"com.apple.cmio"];
+                for (NSString *word in @[@"Session", @"raph", @"err", @"tream", @"ource", @"tart"])
+                    if ([message rangeOfString:word].location != NSNotFound) keepInfo = YES;
+                if ([[event process] isEqualToString:@"cameracaptured"] && ([event logType] == 2 || ([event logType] == 1 && !keepInfo))) return;
                 if (message.length > 400) message = [message substringToIndex:400];
                 put([NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
                      [event subsystem] ?: @"-", [event category] ?: @"-", message]);
