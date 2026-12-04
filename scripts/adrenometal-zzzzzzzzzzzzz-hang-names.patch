@@ -131,20 +131,20 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   ENCODE([self check:nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle]) what:"setRenderPipelineState"]);
  }
  - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:1];}
-@@ -3305,6 +3355,13 @@
- - (void)setProtectionOptions:(uint64_t)options {if(options)[self refuse:[NSString stringWithFormat:@"protection options 0x%llx",options]];}
+@@ -3306,6 +3356,13 @@
  - (void)refuse:(NSString *)what {
   if(!self.encodeFailure){self.encodeFailure=what;NBLOG(@"native-metal: command buffer refused: %@",what);}
-+}
+ }
 +- (void)notePipeline:(NSString *)name {
 + if(!logToStderr())return;
 + @synchronized(self) {
 +  if(!_pipelineNames)_pipelineNames=[NSMutableArray array];
 +  if(_pipelineNames.count<48 && ![_pipelineNames.lastObject isEqualToString:name?:@"?"])[_pipelineNames addObject:name?:@"?"];
 + }
- }
++}
  - (MTLCommandBufferStatus)status {
   if(self.failedLocally)return MTLCommandBufferStatusError;
+  // The runtime submits on the committing thread: a commit that submits its own last batch runs the scheduled handlers before
 @@ -3520,6 +3577,18 @@
  - (void)event:(id<MTLEvent>)event value:(uint64_t)value signal:(bool)signal {
   if(![(id)event isKindOfClass:[NBEvent class]]){[self refuse:@"foreign event"];return;}
@@ -243,10 +243,11 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
   return (id<MTLRenderPipelineState>)state;
  }
-@@ -5293,6 +5385,32 @@
+@@ -5292,7 +5384,42 @@
+  if(nmb_system_cache_open(reader,owners,count)){gSystemCacheState=1;gSystemCacheText=reader;return true;}
   gSystemCacheState=3;gSystemCacheText=nmb_last_error();
   return false;
- }
++}
 +// NMB_LOG_STDERR: why -[CIImageProcessorInput metalTexture] answers nil. cameracaptured's CIMorphologyProcessor passed such a nil input
 +// to MPSImageAreaMax and aborted every ~30 s (houji root569/586). The method answers nil for an empty region, no IOSurface, a surface of
 +// two or more planes, or a format Metal's info calls unsupported (24B156 CoreImage: region at +0x8, the surface at +0x28, the cached
@@ -260,13 +261,22 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +  IOSurfaceRef surface=*(IOSurfaceRef const *)((const char *)(__bridge void *)self+0x28);
 +  void *cached=*(void *const *)((const char *)(__bridge void *)self+0x40);
 +  const unsigned format=(unsigned)((int (*)(id,SEL))objc_msgSend)(self,sel_registerName("format"));
++  // The checks CoreImage's _CIMetalTextureCreateFromPaddedIOSurface makes before newTextureWithDescriptor:iosurface:plane: (houji
++  // root588: that was never reached): the row against the device's IOSurface alignments, the size against its 2D limits.
++  id device=((id (*)(id,SEL))objc_msgSend)(self,sel_registerName("device"));
++  const unsigned long readOnly=device?((NSUInteger (*)(id,SEL))objc_msgSend)(device,sel_registerName("iosurfaceReadOnlyTextureAlignmentBytes")):0;
++  const unsigned long writable=device?((NSUInteger (*)(id,SEL))objc_msgSend)(device,sel_registerName("iosurfaceTextureAlignmentBytes")):0;
++  const unsigned long maxWidth=device?((NSUInteger (*)(id,SEL))objc_msgSend)(device,sel_registerName("maxTextureWidth2D")):0;
++  const unsigned long maxHeight=device?((NSUInteger (*)(id,SEL))objc_msgSend)(device,sel_registerName("maxTextureHeight2D")):0;
++  fprintf(stderr,"%s: native-metal: CIImageProcessorInput metalTexture nil: row %zu, IOSurface alignment read-only %lu writable %lu, 2D max %lux%lu\n",
++          getprogname(),surface?IOSurfaceGetBytesPerRow(surface):(size_t)0,readOnly,writable,maxWidth,maxHeight);
 +  fprintf(stderr,"%s: native-metal: CIImageProcessorInput metalTexture nil: region %.1f,%.1f %.1fx%.1f surface %p (%zu planes, %08x, %zux%zu)"
 +          " cached %p format %u\n",getprogname(),region[0],region[1],region[2],region[3],(void *)surface,
 +          surface?IOSurfaceGetPlaneCount(surface):(size_t)0,surface?(unsigned)IOSurfaceGetPixelFormat(surface):0u,
 +          surface?IOSurfaceGetWidth(surface):(size_t)0,surface?IOSurfaceGetHeight(surface):(size_t)0,cached,format);
 + }
 + return texture;
-+}
+ }
 +static void watchProcessorInputs() {
 + if(!logToStderr() || gProcessorInputMetalTexture)return;
 + Class inputClass=NSClassFromString(@"CIImageProcessorInput");
@@ -276,7 +286,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
   if(gDeviceObject)return gDeviceObject;
   gMissing=missing;gInFlight=[NSMutableSet set];
-@@ -5305,6 +5423,7 @@
+@@ -5305,6 +5432,7 @@
    nmb_gpu_diagnostic_hook(frameRuntime);
   }
   if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
