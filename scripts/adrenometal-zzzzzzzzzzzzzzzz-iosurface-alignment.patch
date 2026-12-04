@@ -1,0 +1,20 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -4567,10 +4567,13 @@
+ - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)format {
+  return ((NSUInteger (*)(id,SEL,NSUInteger))objc_msgSend)(self,sel_registerName("minimumLinearTextureAlignmentForPixelFormat:"),format);
+ }
+-// SPI: the row alignment a read-only texture over an IOSurface needs. Answered unasked it was 0 (a divisor for its callers); the linear
+-// texture alignment of the widest common format is the same rule this GPU applies to any linear image.
++// SPI: the row alignment a read-only texture over an IOSurface needs. Answered unasked it was 0 (a divisor for its callers). It is the
++// runtime's alignment for a texture over an IOSurface (iosurfaceTextureAlignmentBytes, 16, Metal's rule), not stricter than the writable
++// one's: as the linear alignment of RGBA16Float (64 here) it refused Core Image's 'RGh' intermediates (rows of 544 bytes) in
++// _CIMetalTextureCreateFromPaddedIOSurface, -[CIImageProcessorInput metalTexture] was nil, and cameracaptured's morphology processor
++// passed MPSImageAreaMax a nil source and aborted every ~30 s (houji root569-589).
+ - (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes {
+- return ((NSUInteger (*)(id,SEL,NSUInteger))objc_msgSend)(self,sel_registerName("minimumLinearTextureAlignmentForPixelFormat:"),MTLPixelFormatRGBA16Float);
++ return ((NSUInteger (*)(id,SEL))objc_msgSend)(self,sel_registerName("iosurfaceTextureAlignmentBytes"));
+ }
+ - (uint64_t)registryID {return gRegistryID;}
+ - (NSUInteger)maxBufferLength {return nmb_device_max_buffer_length(gDevice);}
