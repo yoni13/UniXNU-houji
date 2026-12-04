@@ -228,3 +228,44 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
   return (id<MTLRenderPipelineState>)state;
  }
+@@ -5292,6 +5376,32 @@
+  if(nmb_system_cache_open(reader,owners,count)){gSystemCacheState=1;gSystemCacheText=reader;return true;}
+  gSystemCacheState=3;gSystemCacheText=nmb_last_error();
+  return false;
++}
++// NMB_LOG_STDERR: why -[CIImageProcessorInput metalTexture] answers nil. cameracaptured's CIMorphologyProcessor passed such a nil input
++// to MPSImageAreaMax and aborted every ~30 s (houji root569/586). The method answers nil for an empty region, no IOSurface, a surface of
++// two or more planes, or a format Metal's info calls unsupported (24B156 CoreImage: region at +0x8, the surface at +0x28, the cached
++// texture at +0x40); its fields are read directly, as the surface getter has an assert path of its own.
++static IMP gProcessorInputMetalTexture;
++static id processorInputMetalTexture(id self,SEL cmd) {
++ id texture=((id (*)(id,SEL))gProcessorInputMetalTexture)(self,cmd);
++ static std::atomic<int> told{0};
++ if(!texture && told.fetch_add(1)<20) {
++  const double *region=(const double *)((const char *)(__bridge void *)self+0x8);
++  IOSurfaceRef surface=*(IOSurfaceRef const *)((const char *)(__bridge void *)self+0x28);
++  void *cached=*(void *const *)((const char *)(__bridge void *)self+0x40);
++  const unsigned format=(unsigned)((int (*)(id,SEL))objc_msgSend)(self,sel_registerName("format"));
++  fprintf(stderr,"%s: native-metal: CIImageProcessorInput metalTexture nil: region %.1f,%.1f %.1fx%.1f surface %p (%zu planes, %08x, %zux%zu)"
++          " cached %p format %u\n",getprogname(),region[0],region[1],region[2],region[3],(void *)surface,
++          surface?IOSurfaceGetPlaneCount(surface):(size_t)0,surface?(unsigned)IOSurfaceGetPixelFormat(surface):0u,
++          surface?IOSurfaceGetWidth(surface):(size_t)0,surface?IOSurfaceGetHeight(surface):(size_t)0,cached,format);
++ }
++ return texture;
++}
++static void watchProcessorInputs() {
++ if(!logToStderr() || gProcessorInputMetalTexture)return;
++ Class inputClass=NSClassFromString(@"CIImageProcessorInput");
++ Method method=inputClass?class_getInstanceMethod(inputClass,sel_registerName("metalTexture")):nullptr;
++ if(method)gProcessorInputMetalTexture=method_setImplementation(method,(IMP)processorInputMetalTexture);
+ }
+ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
+  if(gDeviceObject)return gDeviceObject;
+@@ -5305,6 +5415,7 @@
+   nmb_gpu_diagnostic_hook(frameRuntime);
+  }
+  if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
++ watchProcessorInputs();
+  watchImportPressure();
+  logFlowCounts();
+  logClientWork();
