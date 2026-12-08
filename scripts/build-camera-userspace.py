@@ -24,6 +24,7 @@ TEST_LABEL = "org.unixnu.houjicamtest"
 # jobs; after it, the test client's job alone takes the factory tool's label, which no job of this image has (checked).
 TEST_RUN_LABEL = "com.apple.fatool"
 LOG_LABEL = "org.unixnu.houjilog"
+PLUGIN_LABEL = "org.unixnu.houjicam.plugin"
 XCODE = "/Applications/Xcode_26.6.app/Contents/Developer"
 
 
@@ -66,6 +67,22 @@ def build(source, output, include, info, entitlements, identifier):
     return cdhash(output)
 
 
+def build_plugin(source, output, identifier):
+    env = {"DEVELOPER_DIR": XCODE, "PATH": "/usr/bin:/bin"}
+    command = ["xcrun", "-sdk", "iphoneos", "clang", "-arch", "arm64", "-mios-version-min=17.0", "-fobjc-arc", "-O2",
+               "-Wall", "-Wextra", "-fvisibility=hidden", "-dynamiclib",
+               "-install_name", "/System/Library/MediaCapture/H6ISP.mediacapture",
+               "-framework", "Foundation", "-o", output, source]
+    run(*command, env=env)
+    exports = subprocess.run(["nm", "-gU", str(output)], check=True, capture_output=True, text=True).stdout
+    if "CaptureDeviceCreate" in exports:
+        raise SystemExit(f"plugin {output} must not export CaptureDeviceCreate")
+    output.chmod(0o755)
+    run("codesign", "--force", "--sign", "-", "--pagesize", "4096", "--identifier", identifier, output)
+    run("codesign", "--verify", "--strict", output)
+    return cdhash(output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -74,7 +91,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     shutil.rmtree(out, ignore_errors=True)
-    for name in ("bin", "daemons", "xpc", "work"):
+    for name in ("bin", "daemons", "mediacapture", "xpc", "work"):
         (out / name).mkdir(parents=True, exist_ok=True)
     include = headers(out / "work")
     camera = ROOT / "camera-ios"
@@ -119,6 +136,7 @@ def main():
     log_ent.write_bytes(plistlib.dumps({
         "com.apple.private.logging.stream": True, "com.apple.private.security.no-container": True}))
     log_hash = build(camera / "houjilog.m", out / "bin/unixnu-houjilog", include, None, log_ent, LOG_LABEL)
+    plugin_hash = build_plugin(camera / "houjicamplg.m", out / "mediacapture/H6ISP.mediacapture", PLUGIN_LABEL)
     (out / f"daemons/{LABEL}.plist").write_bytes(plistlib.dumps({
         "Label": LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamd"], "MachServices": {LABEL: True},
         "LaunchEvents": {"com.apple.cmio.registerassistantservice.system-extensions.matching": {
@@ -155,11 +173,12 @@ def main():
     cache.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_BINARY))
     cache_report.update(runtime.sign_launchd_cache(cache))
     files = [p for p in out.rglob("*") if p.is_file() and p.name != "report.json" and "work" not in p.parts]
-    report = {"daemon_cdhash": daemon_hash, "test_cdhash": test_hash, "log_cdhash": log_hash, "launchd_cache_cdhash": cache_report["cdhash"],
+    report = {"daemon_cdhash": daemon_hash, "test_cdhash": test_hash, "log_cdhash": log_hash, "plugin_cdhash": plugin_hash,
+              "launchd_cache_cdhash": cache_report["cdhash"],
               "cache": cache_report, "bytes": {str(p.relative_to(out)): p.stat().st_size for p in files},
               "sha256": {str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"camera userspace: trust={daemon_hash},{test_hash},{log_hash},{cache_report['cdhash']}")
+    print(f"camera userspace: trust={daemon_hash},{test_hash},{log_hash},{plugin_hash},{cache_report['cdhash']}")
 
 
 if __name__ == "__main__":

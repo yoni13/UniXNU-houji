@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8572,5 +8572,36 @@ static void
+@@ -8572,5 +8572,44 @@ static void
  native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
  {
 +	/* iOS 27 consumes a precompiled launchd dictionary.  With an independent,
@@ -34,6 +34,15 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +			    &fp_stage, &fp_status);
 +			printf("xfp: launchd cache mount stage %d status %d\n", fp_stage, fp_status);
 +		}
++	}
++	uint32_t hcf = 0;
++	if (PE_parse_boot_argn("hcf", &hcf, sizeof(hcf)) && hcf == 1) {
++		static const char mc_source[] = "/private/var/ngpu/mediacapture", mc_point[] = "/System/Library/MediaCapture";
++		static volatile int mc_stage, mc_status;
++		native_gpu_addon_mount(p, scratch, 0xa00, mc_source, sizeof(mc_source), mc_point, sizeof(mc_point),
++		    "/System/Library/MediaCapture", "/System/Library/MediaCapture/H6ISP.mediacapture",
++		    &mc_stage, &mc_status);
++		printf("camera: mediacapture mount stage %d status %d\n", mc_stage, mc_status);
 +	}
  	uint32_t enabled = 0;
  	if (!PE_parse_boot_argn("gpu-addon", &enabled, sizeof(enabled)) || enabled != 1) {

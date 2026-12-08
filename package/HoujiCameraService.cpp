@@ -92,6 +92,13 @@ class HoujiCameraFramesClient : public IOUserClient {
 };
 OSDefineMetaClassAndStructors(HoujiCameraFramesClient, IOUserClient);
 
+// Minimal IOKit service matching CMCapture's last camera driver entry (AppleH6CamIn -> /System/Library/MediaCapture/H6ISP.mediacapture)
+// so cameracaptured loads our MediaCapture plugin. The plugin does not export H6ISPCaptureDeviceCreate, leaving houjicamd as the camera.
+class AppleH6CamIn : public IOService {
+    OSDeclareDefaultStructors(AppleH6CamIn);
+};
+OSDefineMetaClassAndStructors(AppleH6CamIn, IOService);
+
 extern "C" {volatile int32_t native_camera_frames_state;}   // 1 published; negative: the failing step
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -121,6 +128,15 @@ extern "C" void houji_camera_frames_publish(void) {
     if (!service->start(platform)) {service->detach(platform); service->release(); native_camera_frames_state = -4; return;}
     service->registerService();
     service->release();
+    AppleH6CamIn *camIn = OSTypeAlloc(AppleH6CamIn);
+    if (camIn && camIn->init()) {
+        camIn->setName("AppleH6CamIn");
+        if (camIn->attach(platform) && camIn->start(platform)) {
+            camIn->registerService();
+            IOLog("HOUJI CAMERA FRAMES: AppleH6CamIn published\n");
+        }
+    }
+    OSSafeReleaseNULL(camIn);
     native_camera_frames_state = 1;
     IOLog("HOUJI CAMERA FRAMES: service published\n");
 }
