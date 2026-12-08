@@ -167,6 +167,32 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     tears the graph down and the session goes back to Idle, so houjicamd's stream is never started. `csp_configureMultiStreamCameraNode`
     enables the depth output when the depth type is 1 or 2 and a flag from `_buildMultiStreamCameraSourcePipeline` is set; which
     configuration sets them is being traced.
+  - **Root cause & fix of the -12780 Depth teardown (`5dd9fb6`, `4c3a40a`, `5b40838`, `9fd247a`):** `___FigCaptureIsRunningInVirtualization_block_invoke`
+    reads `kern.hv_vmm_present` (`1` on houji because `vmm-present = 1` in `board.toml` is needed by `watchdogd`), so
+    `_FigCaptureExternalCameraReplacesBuiltIn` remaps houjicamd's CMIOExtension device to built-in `Wide` (`deviceType = 2`,
+    "Back Camera"). `-[BWMultiStreamCameraSourceNode _registerStreamOutputHandlers]` then hits an unconditional special case for
+    `"Depth"` (bitmask `0x1ffe7ffc` on `_captureDeviceType`: all camera types except `External=15` and `Continuity=16`), adding
+    `"Depth"` to `VideoOutputHandlers` even when absent from `SupportedOutputs`, which `_CMIOExtensionFigCaptureStreamSetProperty`
+    unconditionally rejects with `-12780`. Fixed with a minimal `arm64e` MediaCapture plugin (`camera-ios/houjicamplg.m`, installed
+    as `/System/Library/MediaCapture/H6ISP.mediacapture` via a `hcf=1` union mount in `patches/xnu/houji-wifi-userspace.patch` and
+    loaded when `package/HoujiCameraService.cpp` publishes `AppleH6CamIn`, without exporting `H6ISPCaptureDeviceCreate`). It hooks
+    `-[BWFigCaptureStream setProperty:value:]` to strip `"Depth"` from `"VideoOutputHandlers"` when `"Depth"` is not in the active
+    format's `SupportedOutputs` (`root601`: `rc=0`, graph starts).
+  - **CMIOExtension TCC start-stream gate (`9a7de8c`, `a00de27`, `root603`):** After `authorizedToStartStreamForClient:` returned
+    YES (`root601`/`root602`), `-[CMIOExtensionProvider startStreamForClientID:streamID:reply:]` called
+    `-[CMIOExtensionClient authorizationStatusForMediaType:'vide']` (`TCCAccessPreflightWithAuditToken`), which stalled because
+    `houjicamd` lacked `com.apple.private.tcc.manager` / `com.apple.private.tcc.manager.check-by-audit-token`. Adding those
+    entitlements unblocked `startStreamAndReturnError:` (`video auth status 3`). `root603` (seed `leanlc125`): end-to-end streaming
+    verified — kernel streamed 130 S5KJN1 colour-bar frames (`0` ECC/CRC/SMMU errors, `0` empty polls), `houjicamd` converted 83
+    kernel frames to 1280x720 `420v`, and `houjicamtest` received 80 frames (`samples 210 144 82 16`) with clean `stopRunning`.
+  - **Live S5KJN1 scene & real jetsam fix (`5ab0d8a`, `root604`, seed `leanlc126`):** `houjicamplg` now holds an
+    `os_transaction_create("org.unixnu.houjicam.active")` inside `cameracaptured` so XNU keeps it dirty (`ActiveSoftMemoryLimit`
+    4310 MB instead of `InactiveHardMemoryLimit` 150 MB), and the `SET_MEMLIMIT_PROPERTIES` test stand-in was removed from
+    `houjicamtest`. `package/HoujiCamera.cpp` switches the iOS live stream (`streamMd != nullptr`) from colour bars (`0x0600=2`) to
+    live sensor output (`0x0600=0`, `0x0202=0x0c00`, `0x0204=0x0080` 4x gain), keeping colour bars for console probes. `root604`:
+    `cameracaptured` stayed alive the entire boot (`inactive 150/1` untouched, `limit 4310 MB`, `dirty 0x5`, footprint 178–411 MB,
+    peak 68.4 C); kernel streamed 74 live S5KJN1 frames (`0` ECC/CRC/SMMU errors, `0` empty polls); `houjicamd` delivered 54 live
+    frames; `houjicamtest` received 60 frames (`frame 30: samples 31 33 34 30`, `frame 60: samples 32 33 34 30`, clean `stopRunning`).
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
