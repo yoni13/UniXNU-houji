@@ -38,8 +38,6 @@ static void watchCameracaptured(void) {
     static int (*procName)(int, void *, uint32_t);
     static int (*procRusage)(int, int, void *);
     static int (*procGetDirty)(int, uint32_t *);
-    static int raised[64];
-    static unsigned raisedCount;
     if (!procName) {
         procName = (int (*)(int, void *, uint32_t))dlsym(RTLD_DEFAULT, "proc_name");
         procRusage = (int (*)(int, int, void *))dlsym(RTLD_DEFAULT, "proc_pid_rusage");
@@ -61,13 +59,6 @@ static void watchCameracaptured(void) {
         logf_("jetsam: cameracaptured %d band %d state 0x%x limit %d MB, active %d/%u inactive %d/%u (%d), dirty 0x%x (%d), footprint %llu MB (%d)",
               pid, entries[i].priority, entries[i].state, entries[i].limit, limits.active, limits.activeAttr, limits.inactive,
               limits.inactiveAttr, got, dirty, dirtyResult, (unsigned long long)(usage.ri_phys_footprint >> 20), usageResult);
-        BOOL seen = NO;
-        for (unsigned k = 0; k < raisedCount; ++k) if (raised[k] == pid) seen = YES;
-        if (seen || got != 0 || raisedCount >= 64) continue;
-        raised[raisedCount++] = pid;
-        HCTMemlimits wanted = {limits.active, limits.activeAttr, 1536, 1};
-        const int set = memorystatus_control(7, pid, 0, &wanted, sizeof wanted);   // MEMORYSTATUS_CMD_SET_MEMLIMIT_PROPERTIES
-        logf_("jetsam: cameracaptured %d inactive limit 1536 MB (test stand-in): %d (errno %d)", pid, set, set ? errno : 0);
     }
 }
 

@@ -12,6 +12,8 @@
 
 typedef int (*SetPropIMP)(id, SEL, CFStringRef, id);
 static SetPropIMP gOrigSetProperty;
+extern void *os_transaction_create(const char *description);
+static void *gActiveTx;
 
 static void logf_(const char *fmt, ...) {
     va_list ap;
@@ -68,6 +70,10 @@ static int hcSetProperty(id self, SEL _cmd, CFStringRef property, id value) {
 }
 
 __attribute__((constructor)) static void houjiCameraPluginInit(void) {
+    // Hold an XPC transaction so cameracaptured stays dirty (ActiveSoftMemoryLimit 4310 MB) instead of being jetsam-killed at its
+    // 150 MB InactiveHardMemoryLimit while Turnip/Adreno prewarm GPU buffer objects (~314 MiB) remain mapped.
+    gActiveTx = os_transaction_create("org.unixnu.houjicam.active");
+    logf_("held os_transaction %p (pid %d)", gActiveTx, getpid());
     Class cls = objc_getClass("BWFigCaptureStream");
     if (!cls) {
         logf_("BWFigCaptureStream class not found");

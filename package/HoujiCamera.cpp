@@ -266,8 +266,8 @@ unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
 constexpr unsigned kTeleCell = 3; constexpr uint8_t kTeleAddr = 0x2d;
 volatile int32_t gStreamResult[6];   // [0] stage, [1] failed writes, [2..5] frame counter samples
 // The S5KJN1 start sequence up to (not including) streaming on: version and page writes, init_array_setting, the 4080x3072 mode, the
-// EXTCLK of the variant, then the colour-bar test pattern. Writes not acknowledged are counted in failed.
-void sensorProgram(unsigned &failed) {
+// EXTCLK of the variant, then either the colour-bar test pattern (console probes) or live scene exposure/gain (iOS stream).
+void sensorProgram(unsigned &failed, bool testPattern) {
     auto w = [&](uint16_t reg, uint16_t value) {if (!write16(kTeleAddr, reg, value)) ++failed;};
     w(0x6028, 0x4000); w(0x0000, 0x0003); w(0x0000, 0x38e1); w(0x001e, 0x0007); w(0x6028, 0x4000); w(0x6010, 0x0001);
     IOSleep(6);
@@ -278,7 +278,13 @@ void sensorProgram(unsigned &failed) {
     const unsigned variant = gStreamVariant;
     if (variant != 2) w(0x0136, 0x1333);   // EXTCLK 19.2 MHz (8.8 fixed point); variant 2 keeps the table's 24 MHz
     if (variant == 1) {w(0x0306, 0x00af); w(0x0310, 0x00b6);}   // VT 140 -> 175, OP 146 -> 182: 840 and 873.6 MHz as with 24 MHz
-    w(0x0600, 0x0002);   // colour bars
+    if (testPattern) {
+        w(0x0600, 0x0002);   // colour bars
+    } else {
+        w(0x0600, 0x0000);   // live sensor image
+        w(0x0202, 0x0c00);   // coarse integration time: 3072 / 4288 lines (~24 ms)
+        w(0x0204, 0x0080);   // analog gain: 4x (0x0020 = 1x)
+    }
 }
 void streamTele(Rpmh &rpmh) {
     volatile int32_t *r = gStreamResult;
@@ -289,7 +295,7 @@ void streamTele(Rpmh &rpmh) {
     auto w = [&](uint16_t reg, uint16_t value, unsigned bytes = 2) {if (!write16(kTeleAddr, reg, value, bytes)) ++failed;};
     const int id0 = read16(kTeleAddr, 0x0000), id1 = read16(kTeleAddr, 0x0001);
     const int before = read16(kTeleAddr, 0x0005);
-    sensorProgram(failed);
+    sensorProgram(failed, true);
     const unsigned variant = gStreamVariant;
     r[0] = 2; r[1] = (int32_t)failed;
     w(0x0100, 0x01, 1);
@@ -588,7 +594,7 @@ void captureTele(Rpmh &rpmh) {
         vfe(0x40) |= 1u; vfe(0x74) = 3u; vfe(0x24) = 0xffffffffu; vfe(0x28) = 0xffffffffu; vfe(0x218) = 0xffffffffu; vfe(kWm0 + 0x84) = 1u; dsb();
         dumpRegs("vfe-before", gVfeLite0, 0x0, 0x80);
         unsigned failed = 0;
-        sensorProgram(failed);
+        sensorProgram(failed, !streamMd);
         r[0] = 18;
         write16(kTeleAddr, 0x0100, 0x01, 1);
         if (streamMd) {gStreamStarted = gStreamStarted + 1; streamLoop(vas, pas);}
