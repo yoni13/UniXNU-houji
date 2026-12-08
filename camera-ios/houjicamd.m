@@ -13,6 +13,7 @@
 #import <CoreMediaIO/CMIOExtension.h>
 #include <mach/mach_time.h>
 #include <mach/mach.h>
+#include <objc/message.h>
 // IOKit.framework is in the iPhoneOS SDK without its headers: the few calls used here.
 typedef mach_port_t io_object_t;
 typedef io_object_t io_service_t, io_connect_t;
@@ -96,7 +97,10 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 }
 - (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)streamProperties error:(NSError **)outError { return YES; }
 - (BOOL)authorizedToStartStreamForClient:(CMIOExtensionClient *)client {
-    NSInteger st = [client authorizationStatusForMediaType:kCMMediaType_Video];
+    SEL sel = sel_registerName("authorizationStatusForMediaType:");
+    NSInteger st = [client respondsToSelector:sel]
+        ? ((NSInteger (*)(id, SEL, CMMediaType))objc_msgSend)(client, sel, kCMMediaType_Video)
+        : -1;
     logf_("authorize client pid %d (video auth status %ld)", client.pid, (long)st);
     return YES;
 }
