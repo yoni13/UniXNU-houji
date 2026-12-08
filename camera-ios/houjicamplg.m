@@ -35,18 +35,32 @@ static void logf_(const char *fmt, ...) {
 static int hcSetProperty(id self, SEL _cmd, CFStringRef property, id value) {
     if (property && CFEqual(property, CFSTR("VideoOutputHandlers")) && [value isKindOfClass:[NSDictionary class]]) {
         NSDictionary *dict = (NSDictionary *)value;
+        logf_("VideoOutputHandlers set: keys=[%s]", [[dict allKeys] componentsJoinedByString:@","].UTF8String);
         if (dict[@"Depth"]) {
             int err = 0;
             SEL getProp = sel_registerName("getProperty:error:");
-            id supported = [self respondsToSelector:getProp]
-                ? ((id (*)(id, SEL, CFStringRef, int *))objc_msgSend)(self, getProp, CFSTR("SupportedOutputs"), &err)
-                : nil;
-            if ([supported isKindOfClass:[NSDictionary class]] && !((NSDictionary *)supported)[@"Depth"]) {
+            BOOL depthSupported = NO;
+            if ([self respondsToSelector:getProp]) {
+                id formats = ((id (*)(id, SEL, CFStringRef, int *))objc_msgSend)(self, getProp, CFSTR("SupportedFormatsArray"), &err);
+                id idxNum = ((id (*)(id, SEL, CFStringRef, int *))objc_msgSend)(self, getProp, CFSTR("FormatIndex"), &err);
+                NSUInteger idx = [idxNum respondsToSelector:@selector(unsignedIntegerValue)] ? [idxNum unsignedIntegerValue] : 0;
+                if ([formats isKindOfClass:[NSArray class]] && idx < [(NSArray *)formats count]) {
+                    id fmt = [(NSArray *)formats objectAtIndex:idx];
+                    if ([fmt isKindOfClass:[NSDictionary class]]) {
+                        id supported = ((NSDictionary *)fmt)[@"SupportedOutputs"];
+                        if ([supported isKindOfClass:[NSDictionary class]] && ((NSDictionary *)supported)[@"Depth"]) {
+                            depthSupported = YES;
+                        }
+                    }
+                }
+            }
+            if (!depthSupported) {
                 NSMutableDictionary *filtered = [dict mutableCopy];
                 [filtered removeObjectForKey:@"Depth"];
-                logf_("stripped unsupported Depth from VideoOutputHandlers (kept: %s)",
-                      [[filtered allKeys] componentsJoinedByString:@","].UTF8String);
-                return gOrigSetProperty(self, _cmd, property, filtered);
+                int rc = gOrigSetProperty(self, _cmd, property, filtered);
+                logf_("stripped unsupported Depth from VideoOutputHandlers (kept: [%s]) -> rc=%d",
+                      [[filtered allKeys] componentsJoinedByString:@","].UTF8String, rc);
+                return rc;
             }
         }
     }
