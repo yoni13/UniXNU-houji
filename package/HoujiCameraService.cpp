@@ -10,6 +10,7 @@
 // The service is published at boot with hcf=1 (registered late, as HoujiBattery is: its metaclasses are made when it is published).
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
@@ -137,6 +138,29 @@ extern "C" void houji_camera_frames_publish(void) {
         }
     }
     OSSafeReleaseNULL(camIn);
+    // Descriptive-only /arm-io/isp node (no compatible) so MobileGestalt answers rear-facing-camera / still-camera
+    // and SpringBoard shows the native Camera app on a data-reset=1 boot.
+    if (IORegistryEntry *armio = IORegistryEntry::fromPath("/arm-io", gIODTPlane)) {
+        IORegistryEntry *isp = IORegistryEntry::fromPath("/arm-io/isp", gIODTPlane);
+        bool made = false;
+        if (!isp) {
+            isp = new IORegistryEntry;
+            if (isp && isp->init()) {
+                isp->setName("isp");
+                isp->setName("isp", gIODTPlane);
+                if (OSData *n = OSData::withBytes("isp", 4)) {isp->setProperty("name", n); n->release();}
+                made = isp->attachToParent(armio, gIODTPlane);
+            }
+            if (!made) OSSafeReleaseNULL(isp);
+        }
+        if (isp) {
+            const uint32_t one = 1;
+            if (OSData *v = OSData::withBytes(&one, sizeof one)) {isp->setProperty("camera-rear", v); v->release();}
+            IOLog("HOUJI CAMERA FRAMES: /arm-io/isp %s, camera-rear=1\n", made ? "made" : "found");
+            isp->release();
+        }
+        armio->release();
+    }
     native_camera_frames_state = 1;
     IOLog("HOUJI CAMERA FRAMES: service published\n");
 }

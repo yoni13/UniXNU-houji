@@ -91,6 +91,9 @@ ui-reachability = 1
 [adt.product.bytes]
 # D93AP: two u32, 62 and 1.
 display-corner-radius = "3e00000001000000"
+[adt.product.camera.u32]
+video-cap = 1
+rear-max-video-fps-720p = 30
 
 # No Home button: SpringBoard's lock screen, home and switcher are the gesture ones (D93AP /buttons home-button-type = 2).
 # Descriptive only, no compatible or button functions, so no button driver matches it.
