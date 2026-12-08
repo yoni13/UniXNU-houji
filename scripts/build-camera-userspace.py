@@ -69,8 +69,8 @@ def build(source, output, include, info, entitlements, identifier):
 
 def build_plugin(source, output, identifier):
     env = {"DEVELOPER_DIR": XCODE, "PATH": "/usr/bin:/bin"}
-    command = ["xcrun", "-sdk", "iphoneos", "clang", "-arch", "arm64", "-mios-version-min=17.0", "-fobjc-arc", "-O2",
-               "-Wall", "-Wextra", "-fvisibility=hidden", "-dynamiclib",
+    command = ["xcrun", "-sdk", "iphoneos", "clang", "-arch", "arm64e", "-mios-version-min=17.0", "-fobjc-arc", "-O2",
+               "-Wall", "-Wextra", "-fvisibility=hidden", "-dynamiclib", "-Wl,-no_warn_inits",
                "-install_name", "/System/Library/MediaCapture/H6ISP.mediacapture",
                "-framework", "Foundation", "-o", output, source]
     run(*command, env=env)
