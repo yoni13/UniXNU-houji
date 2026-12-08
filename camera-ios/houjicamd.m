@@ -96,7 +96,8 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 }
 - (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)streamProperties error:(NSError **)outError { return YES; }
 - (BOOL)authorizedToStartStreamForClient:(CMIOExtensionClient *)client {
-    logf_("authorize client pid %d", client.pid);
+    NSInteger st = [client authorizationStatusForMediaType:kCMMediaType_Video];
+    logf_("authorize client pid %d (video auth status %ld)", client.pid, (long)st);
     return YES;
 }
 // Colour bars (Y and CbCr of the eight 75 % bars) with a white bar moving down, so a live stream is visibly live.

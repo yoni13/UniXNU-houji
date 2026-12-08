@@ -105,6 +105,8 @@ def main():
     daemon_ent.write_bytes(plistlib.dumps({
         "com.apple.private.cmio.extension.configuration": True,
         "com.apple.private.security.no-container": True,
+        "com.apple.private.tcc.manager": True,
+        "com.apple.private.tcc.manager.check-by-audit-token": ["kTCCServiceCamera"],
         "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient", "HoujiCameraFramesClient"]}))
     test_ent = out / "work/houjicamtest.entitlements"
     test_ent.write_bytes(plistlib.dumps({
