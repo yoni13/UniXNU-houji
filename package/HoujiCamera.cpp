@@ -380,7 +380,8 @@ bool branchOn(uint32_t off) {volatile uint32_t *b = gCamcc.va + off / 4; *b |= 1
 // 400, CSI1 PHY timer 400; parent map 0 is the crystal, 1 PLL0 main, 2 PLL0 even.
 struct Rcg {uint32_t cmd, src, div;};
 // + the fast AHB, 300 MHz (PLL0 even / 2), for cpas_fast_ahb (the handset's cam-cpas clock list)
-const Rcg kCaptureRcgs[] = {{0x10034, 2, 14}, {0x1325c, 2, 3}, {0x13000, 1, 5}, {0x13028, 1, 5}, {0x1104c, 1, 5}, {0x15104, 1, 5},
+// CAMNOC RT AXI 600 MHz (PLL0 even / 1), IFE lite / CSID / CPHY RX 600 MHz (PLL0 main / 2) for 3.0 Gsps C-PHY headroom.
+const Rcg kCaptureRcgs[] = {{0x10034, 2, 14}, {0x1325c, 2, 1}, {0x13000, 1, 3}, {0x13028, 1, 3}, {0x1104c, 1, 3}, {0x15104, 1, 5},
                             {0x10018, 2, 3}};
 // cpas_ahb, camnoc_axi_rt, cpas_ife_lite, ife_lite_ahb, ife_lite, ife_lite_csid, ife_lite_cphy_rx, csid_csiphy_rx, csiphy1,
 // csi1phytimer, qdss_debug_xo (camss.c's lite VFE, lite CSID and CSIPHY 1 clock lists)
@@ -676,22 +677,6 @@ void captureTele(Rpmh &rpmh) {
         sensorProgramCell(cell, cfg.i2cAddr, failed, !streamMd);
         r[0] = 18;
         write16(cfg.i2cAddr, 0x0100, 0x01, 1);
-        if (cfg.cphy) {
-            if (!waitBits(&csid(0x8c), 1u << 1, true, 150000)) {
-                const uint32_t u0 = csid(0x210), u1 = csid(0x214);
-                const uint32_t udt = (u0 >> 16) & 0x3fu, uvc = (u0 >> 22) & 0x1fu, uwc = u0 & 0xffffu;
-                IOLog("HOUJI CAMERA: CPHY unmapped hdr0=%08x hdr1=%08x (vc=%u dt=0x%02x wc=%u)\n",
-                      (unsigned)u0, (unsigned)u1, (unsigned)uvc, (unsigned)udt, (unsigned)uwc);
-                if (u0 && (udt != 0x2bu || uvc != 0u)) {
-                    csid(0x504) = 0u; dsb();
-                    if (uvc > 3u) {csid(0x204) |= (1u << 2); dsb();}
-                    csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (udt << 16) | (uvc << 22); dsb();
-                    csid(0x500) |= 1u << 31; dsb();
-                    csid(0x504) = 1u; dsb();
-                    csid(0x18) = (1u << 4) | (1u << 20); dsb();
-                }
-            }
-        }
         if (streamMd) {gStreamStarted = gStreamStarted + 1; streamLoop(vas, pas, cfg.stride * cfg.height);}
         const bool done = streamMd ? gStreamSeq != 0 : waitBits(&csid(0x8c), 1u << 1, true, 500000);
         const bool rup = csid(0xec) & (1u << 23);

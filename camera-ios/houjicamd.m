@@ -218,12 +218,12 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
     if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames open: 0x%x", kr); _connect = 0; return; }
     uint64_t in[7] = {cfg->cell, cfg->width, cfg->height, cfg->stride, cfg->i2cAddr, cfg->flags, cfg->settle};
     uint64_t out[4] = {}; uint32_t n = 4;
-    // Retry briefly on kIOReturnBusy (0xe00002d5): previous stopStream may still be powering down (~50-200 ms).
-    for (int attempt = 0; attempt < 30; ++attempt) {
+    // Retry on kIOReturnBusy (0xe00002d5): previous stopStream may still be finishing capture/powerDown (~0.2-2.5 s).
+    for (int attempt = 0; attempt < 80; ++attempt) {
         n = 4;
         kr = IOConnectCallScalarMethod(_connect, 4, in, 7, out, &n);
         if (kr != (kern_return_t)0xe00002d5) break;
-        usleep(40000);
+        usleep(50000);
     }
     if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames start cell %u (%s): 0x%x", cell, cfg->name, kr); IOServiceClose(_connect); _connect = 0; return; }
     _rawWidth = out[0]; _rawHeight = out[1]; _rawPitch = out[2];
