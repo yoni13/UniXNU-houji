@@ -54,7 +54,7 @@ typedef struct {
 } HCCellCfg;
 
 static const HCCellCfg kCellCfg[4] = {
-    {0, 4096, 3072, 7168, 0x10, 5u, 32, 1, "wide"},       // OVX9000 C-PHY 19.2 MHz (3.0 Gsps, RAW14 DT=0x2d)
+    {0, 4096, 3072, 7168, 0x10, 5u, 32, 2, "wide"},       // OVX9000 C-PHY 19.2 MHz (3.0 Gsps, RAW14 DT=0x2d, RGGB)
     {1, 3264, 2448, 4080, 0x10, 0u, 29, 1, "front"},      // OV32B40 D-PHY 19.2 MHz
     {2, 4080, 3072, 5104, 0x3d, 2u, 29, 0, "ultra-wide"}, // S5KJN1  D-PHY 24 MHz
     {3, 4080, 3072, 5104, 0x2d, 2u, 29, 0, "tele"},       // S5KJN1  D-PHY 24 MHz
@@ -307,8 +307,9 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
             const unsigned sx = sxs[gx * kWidth / 32];
             int p00 = HC_PX(l0, sx), p01 = HC_PX(l0, sx + 1), p10 = HC_PX(l1, sx), p11 = HC_PX(l1, sx + 1);
             int r, g, b;
-            if (bayer == 0) { g = ((p00 + p11) >> 1) - 16; r = p01 - 16; b = p10 - 16; }
-            else            { b = p00 - 16; g = ((p01 + p10) >> 1) - 16; r = p11 - 16; }
+            if (bayer == 0)      { g = ((p00 + p11) >> 1) - 16; r = p01 - 16; b = p10 - 16; }
+            else if (bayer == 1) { b = p00 - 16; g = ((p01 + p10) >> 1) - 16; r = p11 - 16; }
+            else                 { r = p00 - 16; g = ((p01 + p10) >> 1) - 16; b = p11 - 16; }
             if (g > 0) sumG += (uint64_t)g;
             if (r > 0) sumR += (uint64_t)r;
             if (b > 0) sumB += (uint64_t)b;
@@ -362,8 +363,9 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
                             const unsigned fx = flip180 ? (kWidth - 1 - (x + k)) : (x + k);
                             const unsigned sx = sxs[fx];
                             int r, g, b;
-                            if (bayer == 0) { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
-                            else            { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                            if (bayer == 0)      { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
+                            else if (bayer == 1) { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                            else                 { r = lutR[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; b = lutB[HC_PX(l1, sx + 1)]; }
                             yv[k] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
                             if (!(k & 1)) {
                                 int cb = 128 + ((-43 * r - 85 * g + 128 * b + 128) >> 8);
@@ -382,8 +384,9 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
                             const unsigned fx = flip180 ? (kWidth - 1 - (x + k)) : (x + k);
                             const unsigned sx = sxs[fx];
                             int r, g, b;
-                            if (bayer == 0) { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
-                            else            { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                            if (bayer == 0)      { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
+                            else if (bayer == 1) { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                            else                 { r = lutR[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; b = lutB[HC_PX(l1, sx + 1)]; }
                             yv[k] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
                         }
                         yr4[x >> 2] = (uint32_t)yv[0] | ((uint32_t)yv[1] << 8) | ((uint32_t)yv[2] << 16) | ((uint32_t)yv[3] << 24);
@@ -400,8 +403,9 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
                     const unsigned fx = flip180 ? (kWidth - 1 - x) : x;
                     const unsigned sx = sxs[fx];
                     int r, g, b;
-                    if (bayer == 0) { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
-                    else            { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                    if (bayer == 0)      { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
+                    else if (bayer == 1) { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                    else                 { r = lutR[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; b = lutB[HC_PX(l1, sx + 1)]; }
                     yr[x] = (uint8_t)(16 + ((66 * r + 129 * g + 25 * b + 128) >> 8));
                     if (!(y & 1) && !(x & 1)) {
                         uvr[x] = (uint8_t)(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));

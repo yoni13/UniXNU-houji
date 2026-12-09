@@ -257,10 +257,13 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
             `rampToVideoZoomFactor:withRampType:rate:duration:commandID:`, `rampToVideoZoomFactor:withTuning:commandID:`) and
             `BWZoomCommandHandler`, publishing requested zoom via sandbox-safe `<notify.h>` (`org.unixnu.houjicam.zoom`). `Camera.app`
             switches `2× (cell 3) ↔ 1× (cell 2)` in **~102 ms** and Back ↔ Front (`cell 1`) in **~158 ms** with zero synthetic bars.
-        - **Cell 0 (`wide`, OVX9000, CSIPHY 5, 3-trio C-PHY):** Streams at `3.0 Gsps` (`settle=32`, `cdr=0x17`) with `chain28` stream-on,
-          locking all 3 trios with **0 ECC and 0 CRC errors** across 125,000+ packets (`SOF` at 30.0 fps, `VC=0 DT=0x2d` RAW14 `WC=7168`,
-          `VC=1 DT=0x2b` PDAF `WC=5120`) and writing Row 0 (`6378` nonzero bytes of real pixels) to RAM, but still stalls after Row 0
-          without `EOF` (`rx` bit 11 `ERROR_CPHY_EOT_RECEPTION` + bit 24 `ERROR_UNBOUNDED_FRAME`, `rdi=0x20f11dd0` `CCIF_VIOLATION`).
+        - **Cell 0 (`wide`, OVX9000, CSIPHY 5, 3-trio C-PHY) — SOLVED (`59ce1eb`, `root678`–`root680`, `leanlc169`):**
+          - Enabling **`EPD_MODE` (`BIT(8)` = `0x101`)** in `CSI2_RX_CFG1` (`0x204`) for C-PHY completely eliminated `ERROR_CPHY_EOT_RECEPTION`
+            and `ERROR_UNBOUNDED_FRAME`, delivering `bufdone=1`, `ecc=0`, `crc=0`, and full `4096×3072` **MIPI RAW14 (`DT=0x2d`, `WC=7168`,
+            24 MiB DMA buffers, `3.0 Gsps`, `settle=32`, `cdr=0x17`, RGGB)** frames (`root678`–`root679`: `nonzero=973573`, live `1×`
+            in native `Camera.app` at `6.1 ms/frame`).
+          - **All 4 physical cameras on Xiaomi 14 (`houji`) are now hardware-verified:** Wide OVX9000 (`cell 0`, `1×`), Tele S5KJN1
+            (`cell 3`, `2×`), Ultra-Wide S5KJN1 (`cell 2`, `0.6×`), and Front OV32B40 (`cell 1`, flip button).
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
