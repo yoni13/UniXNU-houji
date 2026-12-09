@@ -1,0 +1,17 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1378,7 +1378,12 @@
+  // What it was made of (a viewed texture, a buffer, a heap) may be discarded now: the age timer runs again if that waits for it.
+  if(_parent || _parentHeap || _buffer)armPurgeAge();
+ }
+-- (void)countUse {if(_surface && !_counted && gCountsSurfaceUse){IOSurfaceIncrementUseCount(_surface);_counted=YES;}}
++- (void)countUse {
++ // QuartzCore caches MTLTextures for CAImageQueue YUV IOSurfaces across frames and manages their use-count itself; holding an extra
++ // IOSurfaceIncrementUseCount on multi-plane surfaces for the cached NBTexture's lifetime keeps IOSurfaceIsInUse == 1 forever and
++ // exhausts cameracaptured's BWPixelBufferPool (houji root656).
++ if(_surface && !_counted && gCountsSurfaceUse && IOSurfaceGetPlaneCount(_surface)<2){IOSurfaceIncrementUseCount(_surface);_counted=YES;}
++}
+ - (MTLTextureType)textureType {return (MTLTextureType)_descriptor.type;}
+ - (MTLPixelFormat)pixelFormat {return (MTLPixelFormat)(_pvrtc?_pvrtc:_descriptor.format);}
+ - (NSUInteger)width {return _descriptor.width;}
