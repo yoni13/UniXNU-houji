@@ -282,8 +282,8 @@ void sensorProgram(unsigned &failed, bool testPattern) {
         w(0x0600, 0x0002);   // colour bars
     } else {
         w(0x0600, 0x0000);   // live sensor image
-        w(0x0202, 0x0c00);   // coarse integration time: 3072 / 4288 lines (~24 ms)
-        w(0x0204, 0x0080);   // analog gain: 4x (0x0020 = 1x)
+        w(0x0202, 0x0f00);   // coarse integration time: 3840 / 4288 lines (~30 ms)
+        w(0x0204, 0x0100);   // analog gain: 8x (0x0020 = 1x; max 16x = 0x0200)
     }
 }
 void streamTele(Rpmh &rpmh) {

@@ -33,6 +33,7 @@ enum { kHCAnywhere = 1 };
 FOUNDATION_EXTERN CMIOExtensionProperty const CMIOExtensionPropertyDeviceManufacturer;
 #include <stdarg.h>
 #include <stdio.h>
+#include <math.h>
 
 static FILE *gLog;
 static void logf_(const char *fmt, ...) {
@@ -68,6 +69,8 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     io_connect_t _connect;              // the kernel's frames, 0 without them
     mach_vm_address_t _raw[2];
     uint64_t _rawWidth, _rawHeight, _rawPitch, _lastSeq, _camera;
+    float _gain;
+    uint8_t _lut[256];
 }
 - (instancetype)init {
     if (!(self = [super init])) return nil;
@@ -189,6 +192,32 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
     static uint16_t sxs[kWidth];
     for (unsigned x = 0; x < kWidth; ++x) sxs[x] = (uint16_t)((x * _rawWidth / kWidth) & ~1u);
+    // Lightweight auto-gain + black-level subtraction (S5KJN1 OB=64 in RAW10 -> 16 in 8-bit) + sRGB gamma LUT.
+    if (_gain < 1.0f) _gain = 4.0f;
+    uint64_t sum = 0;
+    unsigned samples = 0;
+    for (unsigned gy = 1; gy < 18; ++gy) {
+        const uint64_t sy = (top + (gy * rows / 18)) & ~1ull;
+        const uint8_t *l0 = raw + sy * _rawPitch;
+        for (unsigned gx = 1; gx < 32; ++gx) {
+            const unsigned sx = sxs[gx * kWidth / 32];
+            int v = (int)HC_PX(l0, sx) - 16;
+            if (v > 0) sum += (uint64_t)v;
+            ++samples;
+        }
+    }
+    const float mean = samples ? (float)sum / (float)samples : 16.0f;
+    float targetGain = mean > 1.0f ? (52.0f / mean) : 12.0f;
+    if (targetGain < 1.0f) targetGain = 1.0f;
+    if (targetGain > 12.0f) targetGain = 12.0f;
+    _gain = _gain * 0.85f + targetGain * 0.15f;
+    for (int v = 0; v < 256; ++v) {
+        float lin = (v > 16) ? ((float)(v - 16) * _gain / 239.0f) : 0.0f;
+        if (lin > 1.0f) lin = 1.0f;
+        int out = (int)(255.0f * powf(lin, 1.0f / 2.2f) + 0.5f);
+        _lut[v] = (uint8_t)(out < 0 ? 0 : (out > 255 ? 255 : out));
+    }
+    const uint8_t *lut = _lut;
     const BOOL fullRange = (_activeFormatIndex == 0);
     for (unsigned y = 0; y < kHeight; ++y) {
         const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
@@ -196,7 +225,9 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         uint8_t *yr = yp + y * ys, *uvr = uvp + (y / 2) * uvs;
         for (unsigned x = 0; x < kWidth; ++x) {
             const unsigned sx = sxs[x];
-            const int g = (HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1, r = HC_PX(l0, sx + 1), b = HC_PX(l1, sx);
+            const int g = lut[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
+            const int r = lut[HC_PX(l0, sx + 1)];
+            const int b = lut[HC_PX(l1, sx)];
             if (fullRange) {
                 yr[x] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
                 if (!(y & 1) && !(x & 1)) {
