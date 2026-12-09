@@ -418,9 +418,9 @@ const PhyReg kLaneRegs[] = {
 void csiphyUp(bool cphy, unsigned settle) {
     phyCtrl(0) = 1u; dsb(); IODelay(5000);
     if (cphy) {
+        phyCtrl(0) = 0x0eu; dsb(); IODelay(3048);   // exit reset FIRST (CSIPHY_3PH_REGS), then program CTRL5/6/7!
         gCsiphy1.va[0x1084 / 4] = 0u; gCsiphy1.va[0x108c / 4] = 0u;
         phyCtrl(7) = 0x7au; phyCtrl(6) = 1u; phyCtrl(5) = 0x2au; dsb();
-        phyCtrl(0) = 0x0eu; dsb(); IODelay(3048);   // CSIPHY_3PH_REGS reset exit (cam_csiphy_2_2_0_hwreg.h)
         for (unsigned t = 0; t < 3; ++t) {
             const uint32_t b = 0x0200u + t * 0x0400u;
             gCsiphy1.va[(b + 0xf4) / 4] = 0x00u; gCsiphy1.va[(b + 0xf8) / 4] = 0x00u;
@@ -680,9 +680,11 @@ void captureTele(Rpmh &rpmh) {
         const int frames = read16(cfg.i2cAddr, 0x0005);
         uint32_t phySt[11];
         for (unsigned n = 0; n < 11; ++n) phySt[n] = gCsiphy1.va[(0x1000 + 0xb0 + 4 * n) / 4] & 0xff;
-        IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x short %08x %08x long %08x %08x rdi %08x top %08x, phy status %02x %02x %02x %02x %02x %02x"
+        IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x short %08x %08x long %08x %08x rdi %08x top %08x, cphy hdr %08x lanes %02x %02x %02x, phy status %02x %02x %02x %02x %02x %02x"
               " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248), (unsigned)csid(0x218),
-              (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c), phySt[0], phySt[1],
+              (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c),
+              (unsigned)csid(0x22c), (unsigned)(gCsiphy1.va[0x358 / 4] & 0xff), (unsigned)(gCsiphy1.va[0x758 / 4] & 0xff),
+              (unsigned)(gCsiphy1.va[0xb58 / 4] & 0xff), phySt[0], phySt[1],
               phySt[2], phySt[3], phySt[4], phySt[5], phySt[6], phySt[7], phySt[8], phySt[9], phySt[10]);
         dumpRegs("vfe-after", gVfeLite0, 0x0, 0x80); dumpRegs("vfe-after", gVfeLite0, 0x200, 0x280); dumpRegs("vfe-after", gVfeLite0, 0x2c0, 0x2e0);
         dumpRegs("vfe-after", gVfeLite0, 0x460, 0x4a0);
