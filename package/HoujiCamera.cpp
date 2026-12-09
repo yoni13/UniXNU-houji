@@ -152,9 +152,9 @@ struct Camera {
     const char *name; unsigned sda, scl, mclkPin, reset; int vanaGpio; uint32_t rcg, cbcr; Rail vio, vana, vdig;
 };
 // cell index = position; vana with a GPIO has no rail
-// Not const: a table with pointers goes to __DATA_CONST, which the prelinked collection holds to its pages (root578's kernel was 248
-// bytes over and did not link); __DATA has room. Never written.
-Camera kCameras[4] = {
+// Explicit __DATA,__data: clang promotes an unwritten internal table with pointers to __DATA_CONST,__const, which the
+// prelinked collection holds to 0x120000 bytes (with HOUJI_WIFI_LINK=1 it went 184 bytes over); __DATA has room.
+__attribute__((section("__DATA,__data"))) Camera kCameras[4] = {
     {"wide", 115, 116, 100, 108, 127, 0x15000, 0x15018, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldom2", 1250, false}},
     {"front", 4, 5, 104, 7, -1, 0x15070, 0x15088, {"ldom5", 1800, false}, {"ldom3", 2800, false}, {"ldom1", 1100, false}},
     {"ultra-wide", 117, 118, 101, 109, 126, 0x1501c, 0x15034, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoc2", 1104, false}},

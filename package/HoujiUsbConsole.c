@@ -975,7 +975,7 @@ extern uint32_t _Atomic memorystatus_kill_counts[210 + 1][17 - 1];
 extern uint32_t _Atomic memorystatus_idle_exit_kill_count;
 static void kills_print(void)
 {
-    static const char *const names[17]={"","generic","highwater","vnode","page-shortage","proc-thrash","fc-thrash","per-process",
+    static const char *names[17] __attribute__((section("__DATA,__data")))={"","generic","highwater","vnode","page-shortage","proc-thrash","fc-thrash","per-process",
         "disk-space","idle-exit","zone-map","compressor-thrash","compressor-space","lowswap","sustained","pageout-starved","conclave"};
     char line[400];int n=snprintf(line,sizeof line,"HOUJI VM: kills idle-exit(idle band) %u",memorystatus_idle_exit_kill_count);
     for (int cause=1;cause<=17;cause++) {
@@ -1011,7 +1011,7 @@ extern volatile uint32_t native_adreno_view_diag[6] __attribute__((weak_import))
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 static void gm_command(void)
 {
-    static const char *const names[20]={"?","query","alloc","map","free","submit","wait","time","status","setmeta","getmeta","mkqueue",
+    static const char *names[20] __attribute__((section("__DATA,__data")))={"?","query","alloc","map","free","submit","wait","time","status","setmeta","getmeta","mkqueue",
         "closeq","cpumap","cpuunmap","devinfo","import","prio","note","?"};
     if (&native_adreno_method_stats)
         for (int m=1;m<20;m++) if (native_adreno_method_stats[m][0])
