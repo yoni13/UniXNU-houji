@@ -162,6 +162,17 @@ extern "C" void houji_camera_frames_publish(void) {
         }
         armio->release();
     }
+    // Pre-allocate the two 16 MiB physically contiguous frame buffers now at boot (before iOS fragments physical RAM,
+    // which otherwise makes late Camera.app opens fail with kIOReturnNoMemory / 0xe00002bd).
+    unsigned prealloc = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (gBuffers[i]) { ++prealloc; continue; }
+        IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, (IOOptionBits)kIODirectionInOut |
+                                                                                        (IOOptionBits)kIOMemoryPhysicallyContiguous, kBufferBytes,
+                                                                                        0xfffffffffffff000ull);
+        if (md && md->prepare() == kIOReturnSuccess) { gBuffers[i] = md; ++prealloc; }
+        else OSSafeReleaseNULL(md);
+    }
     native_camera_frames_state = 1;
-    IOLog("HOUJI CAMERA FRAMES: service published\n");
+    IOLog("HOUJI CAMERA FRAMES: service published (buffers %u/2)\n", prealloc);
 }
