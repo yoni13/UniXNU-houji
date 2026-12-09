@@ -34,6 +34,12 @@ FOUNDATION_EXTERN CMIOExtensionProperty const CMIOExtensionPropertyDeviceManufac
 #include <stdarg.h>
 #include <stdio.h>
 #include <math.h>
+#include <unistd.h>
+
+extern void *os_transaction_create(const char *description);
+extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
+enum { kMemorystatusCmdSetJetsamTaskLimit = 6 };
+static void *gDaemonTx;
 
 static FILE *gLog;
 static void logf_(const char *fmt, ...) {
@@ -330,7 +336,11 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        logf_("houjicamd starting (pid %d)", getpid());
+        // Keep houjicamd dirty and raise its 6 MB default jetsam cap to 128 MB so mapping the two 16 MiB frame buffers
+        // and CVPixelBufferPool never causes jetsam to kill the CMIO extension between camera sessions.
+        gDaemonTx = os_transaction_create("org.unixnu.houjicam.daemon");
+        int mrc = memorystatus_control(kMemorystatusCmdSetJetsamTaskLimit, getpid(), 128, NULL, 0);
+        logf_("houjicamd starting (pid %d, jetsam 128 MB rc=%d, tx=%p)", getpid(), mrc, gDaemonTx);
         HCProviderSource *providerSource = [HCProviderSource new];
         CMIOExtensionProvider *provider = [CMIOExtensionProvider providerWithSource:providerSource clientQueue:nil];
         providerSource.provider = provider;

@@ -105,6 +105,7 @@ def main():
     daemon_ent.write_bytes(plistlib.dumps({
         "com.apple.private.cmio.extension.configuration": True,
         "com.apple.private.security.no-container": True,
+        "com.apple.private.memorystatus": True,
         "com.apple.private.tcc.manager": True,
         "com.apple.private.tcc.manager.check-by-audit-token": ["kTCCServiceCamera"],
         "com.apple.security.exception.iokit-user-client-class": ["IOSurfaceRootUserClient", "HoujiCameraFramesClient"]}))
@@ -146,8 +147,8 @@ def main():
             f"{LABEL}.extension.discovery": {"CMIOExtensionBundleIdentifier": LABEL}}},
         "UserName": "mobile", "POSIXSpawnType": "Interactive"}))
     (out / f"daemons/{TEST_LABEL}.plist").write_bytes(plistlib.dumps({
-        "Label": TEST_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamtest"], "RunAtLoad": True,
-        "StartInterval": 600, "UserName": "mobile", "POSIXSpawnType": "Interactive",
+        "Label": TEST_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjicamtest"], "RunAtLoad": False,
+        "UserName": "mobile", "POSIXSpawnType": "Interactive",
         "StandardErrorPath": "/private/var/tmp/houjicamtest.err", "EnvironmentVariables": {"NMB_LOG_STDERR": "1"}}))
     (out / f"daemons/{LOG_LABEL}.plist").write_bytes(plistlib.dumps({
         "Label": LOG_LABEL, "ProgramArguments": ["/usr/libexec/unixnu-houjilog"], "RunAtLoad": True,

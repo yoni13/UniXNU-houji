@@ -107,9 +107,10 @@ extern "C" void native_houji_camera_service_static_init(void) __asm__("__GLOBAL_
 
 // LegacyDisplayProbe.cpp's late probe: the metaclasses, then the service on the platform. Inert until a client starts the stream.
 extern "C" void houji_camera_frames_publish(void) {
-    // Opt-in (hcf=1) while it is new: root578, the first boot with it published unconditionally, gave no console.
-    unsigned enabled = 0;
-    if (!PE_parse_boot_argn("hcf", &enabled, sizeof enabled) || enabled != 1) return;
+    // Published by default (pass hcf=0 to disable).
+    unsigned enabled = 1;
+    PE_parse_boot_argn("hcf", &enabled, sizeof enabled);
+    if (!enabled) return;
     if (native_camera_frames_state) return;
     struct Report {~Report() {if (native_camera_frames_state != 1) IOLog("HOUJI CAMERA FRAMES: not published (%d)\n", (int)native_camera_frames_state);}} report;
     gLock = IOLockAlloc();

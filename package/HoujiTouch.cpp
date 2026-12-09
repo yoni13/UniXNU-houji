@@ -210,11 +210,16 @@ static int htRun(void) {
   // read, so frames the controller queued meanwhile are not held a whole interval each. At the default 10 ms a contact waited up to
   // 10 ms to be read and reports reached the HID driver at most 100 times a second, under the panel's 120 Hz: a finger-tracking
   // animation could change at most 100 times a second.
-  unsigned pollMs=10,liftMs=0,fastMs=0;
-  PE_parse_boot_argn("houji_touch_poll_ms",&pollMs,sizeof(pollMs));
+  // Default to tp=1 (1 ms poll + immediate re-check for queued frames, up to 8 back to back) for responsive 120 Hz touch;
+  // pass tp=0 or houji_touch_poll_ms=N to override.
+  unsigned pollMs=1,liftMs=0,fastMs=1;
+  if(PE_parse_boot_argn("houji_touch_poll_ms",&pollMs,sizeof(pollMs)))fastMs=0;
   PE_parse_boot_argn("houji_touch_lift_ms",&liftMs,sizeof(liftMs));
-  if(PE_parse_boot_argn("tp",&fastMs,sizeof(fastMs)) && fastMs>=1 && fastMs<=10)pollMs=fastMs;
-  else fastMs=0;
+  unsigned tpArg=0;
+  if(PE_parse_boot_argn("tp",&tpArg,sizeof(tpArg))) {
+    if(tpArg>=1 && tpArg<=10){pollMs=tpArg;fastMs=tpArg;}
+    else {fastMs=0;if(pollMs==1)pollMs=10;}
+  }
   if(pollMs<1)pollMs=1;
   if(pollMs>10)pollMs=10;
   IOLog("HOUJI TOUCH: poll %u ms%s\n",pollMs,fastMs?", re-checked after each frame (tp)":"");
