@@ -27,7 +27,7 @@ extern "C" void houji_camera_stream_stop(void);
 extern "C" void houji_camera_stream_state(uint64_t out[6]);
 
 namespace {
-constexpr uint64_t kWidth = 4080, kHeight = 3072, kPitch = 5104, kBufferBytes = 1ull << 24;
+constexpr uint64_t kWidth = 4080, kHeight = 3072, kPitch = 5104, kBufferBytes = 24ull << 20;
 IOBufferMemoryDescriptor *gBuffers[2];
 IOLock *gLock;
 }

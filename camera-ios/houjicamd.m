@@ -54,7 +54,7 @@ typedef struct {
 } HCCellCfg;
 
 static const HCCellCfg kCellCfg[4] = {
-    {0, 4096, 3072, 5120, 0x10, 1u, 32, 1, "wide"},       // OVX9000 C-PHY 19.2 MHz (3.0 Gsps)
+    {0, 4096, 3072, 7168, 0x10, 5u, 32, 1, "wide"},       // OVX9000 C-PHY 19.2 MHz (3.0 Gsps, RAW14 DT=0x2d)
     {1, 3264, 2448, 4080, 0x10, 0u, 29, 1, "front"},      // OV32B40 D-PHY 19.2 MHz
     {2, 4080, 3072, 5104, 0x3d, 2u, 29, 0, "ultra-wide"}, // S5KJN1  D-PHY 24 MHz
     {3, 4080, 3072, 5104, 0x2d, 2u, 29, 0, "tele"},       // S5KJN1  D-PHY 24 MHz
@@ -289,7 +289,8 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
     uint64_t rows = usableW * kHeight / kWidth;
     if (rows > _rawHeight) rows = _rawHeight;
     const uint64_t top = ((_rawHeight - rows) / 2) & ~1ull;
-    #define HC_PX(line, x) ((line)[((x) >> 2) * 5 + ((x) & 3)])
+    const unsigned grp = (_activeCell == 0) ? 7u : 5u;   // MIPI RAW14 = 7 bytes/4px, RAW10 = 5 bytes/4px (top 8 bits in bytes 0..3)
+    #define HC_PX(line, x) ((line)[((x) >> 2) * grp + ((x) & 3)])
     // Bayer 2x2 quad decode: bayer==0 GRBG (S5KJN1), bayer==1 BGGR (OV).
     const int bayer = _activeBayer;
     CVPixelBufferLockBaseAddress(buffer, 0);

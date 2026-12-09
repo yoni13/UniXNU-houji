@@ -272,11 +272,11 @@ CellTable gCellTables[4];
 struct CamStreamCfg {
     unsigned cell, width, height;
     uint64_t stride;
-    uint8_t i2cAddr;
+    uint8_t i2cAddr, dt;
     bool cphy, mclk24;
     unsigned settle;
 };
-CamStreamCfg gActiveCfg = {kTeleCell, 4080, 3072, 5104, kTeleAddr, false, true, 29};
+CamStreamCfg gActiveCfg = {kTeleCell, 4080, 3072, 5104, kTeleAddr, 0x2b, false, true, 29};
 
 // Program either a userspace-loaded register table (for OV32B40 front / OVX9000 wide) or the built-in GPL S5KJN1 tables (tele / ultra-wide).
 void sensorProgramCell(unsigned cell, uint8_t addr, unsigned &failed, bool testPattern) {
@@ -346,7 +346,7 @@ constexpr uint64_t kCpasTop = 0x0ac13000;   // the handset's qcom,cam-cpas node:
 constexpr uint16_t kCameraStream = 0x800;
 constexpr unsigned kSettleCount = 29, kWidth = 4080, kHeight = 3072;
 constexpr uint64_t kStride = (kWidth * 10 / 8 + 15) & ~15ull;   // 5104: MIPI RAW10 rows, 16-byte aligned as vfe_wm_start does
-constexpr uint64_t kCaptureBytes = 1ull << 24;
+constexpr uint64_t kCaptureBytes = 24ull << 20;
 Window gCsiphy1, gCsidLite0, gVfeLite0, gCpasTop;
 volatile int32_t gCaptureResult[8];   // [0] stage, [1] CSID/PHY versions, [2] RX status, [3] buf done, [4..5] byte counters, [6] sum
 
@@ -468,13 +468,13 @@ void csiphy1Down() {phyCtrl(5) = 0u; phyCtrl(6) = 0u; dsb();}
 // CSID lite 0 (gen3, CSID 880): CSI2 RX CFG0 0x200 (D-PHY: 4 lanes as 3, 0x3210; C-PHY: 3 trios as 2, 0x0210, phy_type bit 24),
 // PHY select (phy + 1) << 20, CFG1 0x204 (ECC correction); RDI 0 CFG0 0x500 (DT 0x2b RAW10, VC 0, enable bit 31).
 volatile uint32_t &csid(uint32_t off) {return gCsidLite0.va[off / 4];}
-void csidConfigure(unsigned phy, bool cphy) {
+void csidConfigure(unsigned phy, bool cphy, uint32_t dt) {
     // buf done RDI 0, CSI2 RX and RDI 0 status: clear, IRQ_CMD clear, then masks (csid_reset; cam_ife_csid880.h irq_mask_all) so the
     // status registers latch; no interrupt is routed to a handler, everything here is polled.
     csid(0x94) = 2u; csid(0xa4) = 0xfffffffu; csid(0xf4) = 0xffffffffu; csid(0x14) = 1u; dsb();
     csid(0x90) = 2u; csid(0xa0) = 0xfffffffu; csid(0xf0) = 0xffffffffu; dsb();
-    csid(0x208) = 1u | (1u << 1) | (cphy ? (1u << 2) : 0u) | (0x2bu << 4) | (cphy ? (0x2bu << 20) : 0u); dsb();
-    csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (0x2bu << 16); dsb();
+    csid(0x208) = 1u | (1u << 1) | (cphy ? (1u << 2) : 0u) | (dt << 4) | (cphy ? (dt << 20) : 0u); dsb();
+    csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (dt << 16); dsb();
     // CFG1: MIPI packing and pixel store only. With mainline's drop and crop enables (bits 5-8) and the drop patterns at their reset
     // values, RDI 0 reported FRAME_DROP_SOF/SOL/EOL for every frame and passed none on (root566; cam_ife_csid880.h path_irq_desc).
     // Frame, pixel and line drop: pattern 0, period 1, nothing dropped.
@@ -570,6 +570,7 @@ void captureTele(Rpmh &rpmh) {
         (gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell,
         4080, 3072, 5104,
         kCameras[(gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell].i2cAddr,
+        (uint8_t)(kCameras[(gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell].defaultCphy ? 0x2du : 0x2bu),
         kCameras[(gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell].defaultCphy,
         ((gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell) >= 2,   // 24 MHz for S5KJN1, 19.2 MHz for OV
         gCaptureSettle ? gCaptureSettle : 29u,
@@ -654,7 +655,7 @@ void captureTele(Rpmh &rpmh) {
         mm1 = rpmh.bcm("MM1", 1, 1);
         IOLog("HOUJI CAMERA: ldoi2 %s, BCM MM1 %s\n", l2i ? "on" : "not in cmd-db", mm1 ? "enabled" : "not in cmd-db");
         const bool wm = vfeWmStart(pa);
-        csidConfigure(phy, cfg.cphy);
+        csidConfigure(phy, cfg.cphy, cfg.dt ? (uint32_t)cfg.dt : 0x2bu);
         csiphyUp(cfg.cphy, cfg.settle ? cfg.settle : kSettleCount);
         phyCtrl(6) |= 1u << 1; dsb();   // SHOW_REV_ID (csiphy_hw_version_read: status 12-15)
         uint32_t phyRev = 0;
@@ -817,6 +818,7 @@ extern "C" int houji_camera_stream_start_cfg(IOBufferMemoryDescriptor *buffers[2
     gActiveCfg.height = height ? height : 3072;
     gActiveCfg.stride = stride ? stride : ((gActiveCfg.width * 10ull / 8ull + 15ull) & ~15ull);
     gActiveCfg.i2cAddr = i2cAddr ? (uint8_t)i2cAddr : kCameras[cell].i2cAddr;
+    gActiveCfg.dt = (flags & 4u) ? 0x2du : 0x2bu;   // bit 2: RAW14 (0x2d), else RAW10 (0x2b)
     gActiveCfg.cphy = (flags & 1u) != 0;
     gActiveCfg.mclk24 = (flags & 2u) != 0;
     gActiveCfg.settle = settle ? settle : kSettleCount;
