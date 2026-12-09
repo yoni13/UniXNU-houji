@@ -62,8 +62,10 @@ static void watchCameracaptured(void) {
     }
 }
 
-@interface HCTSink : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+@interface HCTSink : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate>
 @property(atomic) unsigned frames;
+@property(atomic) BOOL photoDone;
+@property(atomic) unsigned photoBytes;
 @end
 @implementation HCTSink
 - (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer fromConnection:(AVCaptureConnection *)connection {
@@ -81,6 +83,20 @@ static void watchCameracaptured(void) {
     CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
     logf_("frame %u: %zux%zu format %c%c%c%c, samples %u %u %u %u", n, w, h, (char)(f >> 24), (char)(f >> 16), (char)(f >> 8), (char)f,
           s[0], s[1], s[2], s[3]);
+}
+- (void)captureOutput:(AVCapturePhotoOutput *)output willBeginCaptureForResolvedSettings:(AVCaptureResolvedPhotoSettings *)resolvedSettings {
+    logf_("photo willBeginCapture: %dx%d", resolvedSettings.photoDimensions.width, resolvedSettings.photoDimensions.height);
+}
+- (void)captureOutput:(AVCapturePhotoOutput *)output didFinishProcessingPhoto:(AVCapturePhoto *)photo error:(NSError *)error {
+    NSData *data = photo ? [photo fileDataRepresentation] : nil;
+    self.photoBytes = (unsigned)data.length;
+    self.photoDone = YES;
+    CMVideoDimensions dims = photo.resolvedSettings.photoDimensions;
+    logf_("photo captured: %dx%d, %u bytes, error %s", dims.width, dims.height, self.photoBytes, error ? error.description.UTF8String : "none");
+}
+- (void)captureOutput:(AVCapturePhotoOutput *)output didFinishCaptureForResolvedSettings:(AVCaptureResolvedPhotoSettings *)resolvedSettings error:(NSError *)error {
+    logf_("photo didFinishCapture: error %s", error ? error.description.UTF8String : "none");
+    self.photoDone = YES;
 }
 @end
 
@@ -381,31 +397,40 @@ int main(int argc, char **argv) {
         AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:chosen error:&error];
         if (!input) { logf_("input failed: %s", error.description.UTF8String); return 1; }
         AVCaptureSession *session = [AVCaptureSession new];
-        // Exactly what the device sends (1280x720 420v at 30), nothing to scale or stabilise: cameracaptured's scaler (FigM2MController,
-        // a hardware scaler this phone lacks) and video stabilisation failed to build in root582, and the preset-High session's graph
-        // did not start (-16401).
-        session.sessionPreset = AVCaptureSessionPresetInputPriority;
-        AVCaptureDeviceFormat *exact = nil;
-        for (AVCaptureDeviceFormat *f in chosen.formats) {
-            const CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(f.formatDescription);
-            if (d.width == 1280 && d.height == 720) exact = f;
+        // Standard photo preset with both video data output and photo output (verifies standard AVFoundation APIs end-to-end).
+        if ([session canSetSessionPreset:AVCaptureSessionPresetPhoto]) {
+            session.sessionPreset = AVCaptureSessionPresetPhoto;
+            logf_("sessionPreset = AVCaptureSessionPresetPhoto");
+        } else {
+            session.sessionPreset = AVCaptureSessionPresetInputPriority;
+            logf_("sessionPreset = AVCaptureSessionPresetInputPriority (Photo preset refused)");
         }
-        if (exact && [chosen lockForConfiguration:&error]) {
-            chosen.activeFormat = exact;
-            [chosen unlockForConfiguration];
-            logf_("active format %s", exact.description.UTF8String);
-        } else logf_("no 1280x720 format set: %s", error.description.UTF8String);
         if (![session canAddInput:input]) { logf_("session refuses the input"); return 1; }
         [session addInput:input];
         AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
         HCTSink *sink = [HCTSink new];
         [output setSampleBufferDelegate:sink queue:dispatch_queue_create("houjicamtest.frames", DISPATCH_QUEUE_SERIAL)];
         if (![session canAddOutput:output]) { logf_("session refuses the output"); return 1; }
-        output.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
+        output.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)};
         [session addOutput:output];
+        AVCapturePhotoOutput *photoOutput = [AVCapturePhotoOutput new];
+        BOOL hasPhotoOutput = [session canAddOutput:photoOutput];
+        if (hasPhotoOutput) [session addOutput:photoOutput];
+        BOOL movieRecSup = [photoOutput respondsToSelector:sel_registerName("isMovieRecordingSupported")]
+            ? ((BOOL (*)(id, SEL))objc_msgSend)(photoOutput, sel_registerName("isMovieRecordingSupported")) : NO;
+        logf_("photoOutput added %d, codecs=[%s], fileTypes=[%s], livePhotoSup=%d, liveCodecs=[%s], movieRecSup=%d, maxQ=%ld, maxDims=%dx%d, flash=[%s]",
+              hasPhotoOutput,
+              [[photoOutput.availablePhotoCodecTypes componentsJoinedByString:@","] UTF8String] ?: "-",
+              [[photoOutput.availablePhotoFileTypes componentsJoinedByString:@","] UTF8String] ?: "-",
+              photoOutput.isLivePhotoCaptureSupported,
+              [[photoOutput.availableLivePhotoVideoCodecTypes componentsJoinedByString:@","] UTF8String] ?: "-",
+              movieRecSup, (long)photoOutput.maxPhotoQualityPrioritization,
+              photoOutput.maxPhotoDimensions.width, photoOutput.maxPhotoDimensions.height,
+              [[photoOutput.supportedFlashModes componentsJoinedByString:@","] UTF8String] ?: "-");
         AVCaptureConnection *connection = [output connectionWithMediaType:AVMediaTypeVideo];
         if (connection.isVideoStabilizationSupported) connection.preferredVideoStabilizationMode = AVCaptureVideoStabilizationModeOff;
-        logf_("connection %s, stabilization supported %d", connection ? "made" : "missing", connection.isVideoStabilizationSupported);
+        logf_("connection %s, stabilization supported %d, activeFormat %s", connection ? "made" : "missing",
+              connection.isVideoStabilizationSupported, chosen.activeFormat.description.UTF8String);
         [[NSNotificationCenter defaultCenter] addObserverForName:AVCaptureSessionRuntimeErrorNotification object:session queue:nil
                                                       usingBlock:^(NSNotification *note) {
             logf_("runtime error: %s", [note.userInfo[AVCaptureSessionErrorKey] description].UTF8String);
@@ -418,12 +443,20 @@ int main(int argc, char **argv) {
         [session startRunning];
         logf_("session running: %d", session.isRunning);
         // cameracaptured builds the session's graph only after its start-up prewarm (about 50 s after the start, root585): wait up to
-        // 180 s, done after 60 frames.
-        for (int i = 0; i < 180 && sink.frames < 60; ++i) {
-            [NSThread sleepForTimeInterval:1];
-            if (i % 10 == 9) logf_("after %d s: %u frames, running %d", i + 1, sink.frames, session.isRunning);
+        // 180 s, capture a still photo once frames arrive, done after 30 frames and photo delivery.
+        int photoReqAt = -1;
+        for (int i = 0; i < 180 && !(sink.frames >= 30 && (!hasPhotoOutput || sink.photoDone || (photoReqAt >= 0 && i - photoReqAt >= 12))); ++i) {
+            if (hasPhotoOutput && photoReqAt < 0 && sink.frames >= 5) {
+                photoReqAt = i;
+                AVCapturePhotoSettings *settings = [AVCapturePhotoSettings photoSettings];
+                logf_("requesting still photo capture...");
+                @try { [photoOutput capturePhotoWithSettings:settings delegate:sink]; }
+                @catch (NSException *e) { logf_("capturePhoto threw: %s", e.reason.UTF8String); sink.photoDone = YES; }
+            }
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];
+            if (i % 10 == 9) logf_("after %d s: %u frames, photoDone %d, running %d", i + 1, sink.frames, sink.photoDone, session.isRunning);
         }
-        logf_("done: %u frames", sink.frames);
+        logf_("done: %u frames, photoBytes %u", sink.frames, sink.photoBytes);
         [session stopRunning];
     }
     return 0;

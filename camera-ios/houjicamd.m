@@ -58,9 +58,10 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 @end
 
 @implementation HCStreamSource {
-    CMIOExtensionStreamFormat *_format;
-    CMVideoFormatDescriptionRef _description;
-    CVPixelBufferPoolRef _pool;
+    NSArray<CMIOExtensionStreamFormat *> *_formats;
+    CMVideoFormatDescriptionRef _descriptions[2];
+    CVPixelBufferPoolRef _pools[2];
+    NSUInteger _activeFormatIndex;
     dispatch_source_t _timer;
     dispatch_queue_t _queue;
     uint64_t _frame;
@@ -71,31 +72,49 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 - (instancetype)init {
     if (!(self = [super init])) return nil;
     _queue = dispatch_queue_create("houjicamd.frames", DISPATCH_QUEUE_SERIAL);
-    CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kWidth, kHeight, NULL, &_description);
+    static const OSType kPixelFormats[2] = {
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    };
     CMTime duration = CMTimeMake(1, kFps);
-    _format = [[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_description maxFrameDuration:duration minFrameDuration:duration
-                                                       validFrameDurations:nil];
-    NSDictionary *attributes = @{(id)kCVPixelBufferWidthKey: @(kWidth), (id)kCVPixelBufferHeightKey: @(kHeight),
-                                 (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-                                 (id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
-    CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attributes, &_pool);
+    NSMutableArray<CMIOExtensionStreamFormat *> *fmts = [NSMutableArray arrayWithCapacity:2];
+    for (int i = 0; i < 2; ++i) {
+        CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kPixelFormats[i], kWidth, kHeight, NULL, &_descriptions[i]);
+        [fmts addObject:[[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_descriptions[i] maxFrameDuration:duration
+                                                                    minFrameDuration:duration validFrameDurations:nil]];
+        NSDictionary *attributes = @{(id)kCVPixelBufferWidthKey: @(kWidth), (id)kCVPixelBufferHeightKey: @(kHeight),
+                                     (id)kCVPixelBufferPixelFormatTypeKey: @(kPixelFormats[i]),
+                                     (id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+        CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attributes, &_pools[i]);
+    }
+    _formats = [fmts copy];
+    _activeFormatIndex = 0;
     return self;
 }
-- (NSArray<CMIOExtensionStreamFormat *> *)formats { return @[_format]; }
+- (NSArray<CMIOExtensionStreamFormat *> *)formats { return _formats; }
 - (NSSet<CMIOExtensionProperty> *)availableProperties {
     return [NSSet setWithObjects:CMIOExtensionPropertyStreamActiveFormatIndex, CMIOExtensionPropertyStreamFrameDuration, nil];
 }
 - (CMIOExtensionStreamProperties *)streamPropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
     logf_("stream properties asked: %s", [[properties allObjects] componentsJoinedByString:@","].UTF8String);
     CMIOExtensionStreamProperties *p = [CMIOExtensionStreamProperties streamPropertiesWithDictionary:@{}];
-    if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) p.activeFormatIndex = @0;
+    if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) p.activeFormatIndex = @(_activeFormatIndex);
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
         CMTime d = CMTimeMake(1, kFps);
         p.frameDuration = CFBridgingRelease(CMTimeCopyAsDictionary(d, kCFAllocatorDefault));
     }
     return p;
 }
-- (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)streamProperties error:(NSError **)outError { return YES; }
+- (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)streamProperties error:(NSError **)outError {
+    if (streamProperties.activeFormatIndex) {
+        NSUInteger idx = streamProperties.activeFormatIndex.unsignedIntegerValue;
+        if (idx < _formats.count) {
+            _activeFormatIndex = idx;
+            logf_("set activeFormatIndex -> %lu", (unsigned long)_activeFormatIndex);
+        }
+    }
+    return YES;
+}
 - (BOOL)authorizedToStartStreamForClient:(CMIOExtensionClient *)client {
     SEL sel = sel_registerName("authorizationStatusForMediaType:");
     NSInteger st = [client respondsToSelector:sel]
@@ -170,6 +189,7 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
     static uint16_t sxs[kWidth];
     for (unsigned x = 0; x < kWidth; ++x) sxs[x] = (uint16_t)((x * _rawWidth / kWidth) & ~1u);
+    const BOOL fullRange = (_activeFormatIndex == 0);
     for (unsigned y = 0; y < kHeight; ++y) {
         const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
         const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
@@ -177,10 +197,20 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         for (unsigned x = 0; x < kWidth; ++x) {
             const unsigned sx = sxs[x];
             const int g = (HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1, r = HC_PX(l0, sx + 1), b = HC_PX(l1, sx);
-            yr[x] = (uint8_t)(16 + ((66 * r + 129 * g + 25 * b + 128) >> 8));
-            if (!(y & 1) && !(x & 1)) {
-                uvr[x] = (uint8_t)(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));
-                uvr[x + 1] = (uint8_t)(128 + ((112 * r - 94 * g - 18 * b + 128) >> 8));
+            if (fullRange) {
+                yr[x] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
+                if (!(y & 1) && !(x & 1)) {
+                    int cb = 128 + ((-43 * r - 85 * g + 128 * b + 128) >> 8);
+                    int cr = 128 + ((128 * r - 107 * g - 21 * b + 128) >> 8);
+                    uvr[x] = (uint8_t)(cb < 0 ? 0 : (cb > 255 ? 255 : cb));
+                    uvr[x + 1] = (uint8_t)(cr < 0 ? 0 : (cr > 255 ? 255 : cr));
+                }
+            } else {
+                yr[x] = (uint8_t)(16 + ((66 * r + 129 * g + 25 * b + 128) >> 8));
+                if (!(y & 1) && !(x & 1)) {
+                    uvr[x] = (uint8_t)(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));
+                    uvr[x + 1] = (uint8_t)(128 + ((112 * r - 94 * g - 18 * b + 128) >> 8));
+                }
             }
         }
     }
@@ -191,8 +221,9 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     return YES;
 }
 - (void)emit {
+    const NSUInteger idx = _activeFormatIndex < 2 ? _activeFormatIndex : 0;
     CVPixelBufferRef buffer = NULL;
-    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &buffer) != kCVReturnSuccess || !buffer) {
+    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pools[idx], &buffer) != kCVReturnSuccess || !buffer) {
         if (_frame % 30 == 0) logf_("no pixel buffer");
         ++_frame; return;
     }
@@ -200,7 +231,7 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     CMSampleTimingInfo timing = {CMTimeMake(1, kFps), CMTimeMake((int64_t)now, 1000000000), kCMTimeInvalid};
     CMSampleBufferRef sample = NULL;
-    OSStatus status = CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, buffer, true, NULL, NULL, _description, &timing, &sample);
+    OSStatus status = CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, buffer, true, NULL, NULL, _descriptions[idx], &timing, &sample);
     if (status == noErr && sample) {
         [self.stream sendSampleBuffer:sample discontinuity:CMIOExtensionStreamDiscontinuityFlagNone hostTimeInNanoseconds:now];
         CFRelease(sample);

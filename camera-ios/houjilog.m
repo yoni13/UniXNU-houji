@@ -5,6 +5,9 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <unistd.h>
+
+int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t size);
 
 @interface NSObject (HoujiLogStream)
 + (id)liveLocalStore;
@@ -23,7 +26,7 @@
 - (unsigned char)logType;
 @end
 
-static FILE *gLog;
+static FILE *gLog, *gCamLog;
 static size_t gBytes;
 
 static void put(NSString *line) {
@@ -32,8 +35,18 @@ static void put(NSString *line) {
     gBytes += fprintf(gLog, "%.3f %s\n", CFAbsoluteTimeGetCurrent(), text ? text : "?");
 }
 
+static void putCam(NSString *line) {
+    if (!gCamLog) gCamLog = fopen("/private/var/tmp/houjilog-cam.log", "a");
+    if (!gCamLog) return;
+    const char *text = line.UTF8String;
+    fprintf(gCamLog, "%.3f %s\n", CFAbsoluteTimeGetCurrent(), text ? text : "?");
+    fflush(gCamLog);
+}
+
 int main(void) {
     @autoreleasepool {
+        struct { int32_t active; uint32_t activeAttr; int32_t inactive; uint32_t inactiveAttr; } limits = {64, 1, 64, 1};
+        memorystatus_control(7, getpid(), 0, &limits, sizeof limits);
         gLog = fopen("/private/var/tmp/houjilog.log", "a");
         // Buffered, flushed twice a second: a flush per line made the stream fall behind (diagnosticd then drops events).
         if (gLog) setvbuf(gLog, NULL, _IOFBF, 1 << 16);
@@ -51,6 +64,7 @@ int main(void) {
         NSPredicate *predicate = [NSPredicate predicateWithFormat:
             @"eventType == logEvent AND ((process IN {'unixnu-houjicamd', 'unixnu-houjicamtest', 'ContinuityCaptureAgent'} AND "
             @"NOT subsystem IN {'com.apple.defaults', 'com.apple.CFBundle'}) OR "
+            @"(process == 'Camera') OR "
             @"(process == 'cameracaptured' AND (subsystem BEGINSWITH 'com.apple.cameracapture' OR subsystem BEGINSWITH 'com.apple.cmio' "
             @"OR subsystem BEGINSWITH 'com.apple.CoreMediaIO' OR subsystem BEGINSWITH 'com.apple.coreimage' OR (subsystem BEGINSWITH 'com.apple.coremedia' AND NOT subsystem CONTAINS 'Memory'))))"];
         __block id stream = nil;
@@ -70,10 +84,18 @@ int main(void) {
                 BOOL keepInfo = [[event subsystem] hasPrefix:@"com.apple.cmio"];
                 for (NSString *word in @[@"Session", @"raph", @"err", @"tream", @"ource", @"tart"])
                     if ([message rangeOfString:word].location != NSNotFound) keepInfo = YES;
+                if ([[event process] isEqualToString:@"Camera"] && ([event logType] == 1 || [event logType] == 2)) return;
                 if ([[event process] isEqualToString:@"cameracaptured"] && ([event logType] == 2 || ([event logType] == 1 && !keepInfo))) return;
                 if (message.length > 400) message = [message substringToIndex:400];
-                put([NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
-                     [event subsystem] ?: @"-", [event category] ?: @"-", message]);
+                NSString *formatted = [NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
+                     [event subsystem] ?: @"-", [event category] ?: @"-", message];
+                put(formatted);
+                if ([[event process] isEqualToString:@"Camera"] ||
+                    ([message rangeOfString:@"StillImage"].location != NSNotFound) ||
+                    ([message rangeOfString:@"Photo"].location != NSNotFound) ||
+                    ([message rangeOfString:@"Moment"].location != NSNotFound)) {
+                    putCam(formatted);
+                }
             }];
             // Info messages too, not debug: streaming debug made diagnosticd drop ~1650 events a boot (houji root593/594), among them
             // cameracaptured's default lines on why its session graph never ran.

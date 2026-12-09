@@ -136,7 +136,8 @@ def main():
     test_hash = build(camera / "houjicamtest.m", out / "bin/unixnu-houjicamtest", include, test_info, test_ent, TEST_RUN_LABEL)
     log_ent = out / "work/houjilog.entitlements"
     log_ent.write_bytes(plistlib.dumps({
-        "com.apple.private.logging.stream": True, "com.apple.private.security.no-container": True}))
+        "com.apple.private.logging.stream": True, "com.apple.private.security.no-container": True,
+        "com.apple.private.memorystatus": True}))
     log_hash = build(camera / "houjilog.m", out / "bin/unixnu-houjilog", include, None, log_ent, LOG_LABEL)
     plugin_hash = build_plugin(camera / "houjicamplg.m", out / "mediacapture/H6ISP.mediacapture", PLUGIN_LABEL)
     (out / f"daemons/{LABEL}.plist").write_bytes(plistlib.dumps({
