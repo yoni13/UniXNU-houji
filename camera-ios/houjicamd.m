@@ -204,8 +204,9 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
 - (unsigned)desiredCell {
     if (_isFront) return 1;
     float z = readRequestedZoom();
+    if (z < 0.85f) return 2;             // ultra-wide (0.6x S5KJN1)
     if (z >= 1.8f) return 3;             // tele (3.2x S5KJN1)
-    return 2;                            // ultra-wide (0.6x S5KJN1); cell 0 OVX9000 C-PHY still hits CCIF_VIOLATION after row 0
+    return _wideFailed ? 2 : 0;          // wide (1x OVX9000 C-PHY RAW14), fallback to ultra-wide
 }
 - (void)openCameraCell:(unsigned)cell {
     if (cell >= 4) cell = 3;
@@ -270,7 +271,7 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
         usleep(1000);
     }
     if (!st[0] || st[1] > 1 || !_raw[st[1]]) {
-        if (++_noFramePolls == 20 && _activeCell == 0 && !_isFront) {
+        if (++_noFramePolls == 150 && _activeCell == 0 && !_isFront) {
             logf_("wide cell 0 produced no frames; falling back to ultra-wide cell 2");
             _wideFailed = YES;
             [self closeCamera];

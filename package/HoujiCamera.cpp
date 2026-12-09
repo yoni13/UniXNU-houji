@@ -485,7 +485,8 @@ void csidConfigure(unsigned phy, bool cphy, uint32_t dt) {
     csid(0x500) |= 1u << 31; dsb();
     if (cphy) csid(0x200) = 2u | (0x0210u << 4) | ((phy + 1u) << 20) | (1u << 24);
     else      csid(0x200) = 3u | (0x3210u << 4) | ((phy + 1u) << 20);
-    csid(0x204) = (cphy && gCaptureRxCfg1) ? (gCaptureRxCfg1 & 0xffffu) : 1u; dsb();
+    // C-PHY requires EPD_MODE (bit 8) in CSI2_RX_CFG1 (0x204) for OVX9000 short-packet/EOF framing (root678).
+    csid(0x204) = cphy ? (gCaptureRxCfg1 ? (gCaptureRxCfg1 & 0xffffu) : (1u | (1u << 8))) : 1u; dsb();
 }
 void csidStop() {csid(0x504) = 0u; csid(0x500) = 0u; csid(0x200) = 0u; dsb();}
 
