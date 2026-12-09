@@ -20,6 +20,9 @@
 #include <sys/proc.h>
 
 extern "C" int houji_camera_stream_start(IOBufferMemoryDescriptor *buffers[2]);
+extern "C" int houji_camera_stream_start_cfg(IOBufferMemoryDescriptor *buffers[2], unsigned cell, unsigned width, unsigned height,
+                                             uint64_t stride, unsigned i2cAddr, unsigned flags, unsigned settle);
+extern "C" int houji_camera_load_table(unsigned cell, const void *data, unsigned count, bool clear);
 extern "C" void houji_camera_stream_stop(void);
 extern "C" void houji_camera_stream_state(uint64_t out[6]);
 
@@ -44,6 +47,16 @@ class HoujiCameraFramesClient : public IOUserClient {
         static_cast<HoujiCameraFramesClient *>(target)->started = false;
         return kIOReturnSuccess;
     }
+    static IOReturn sLoadTable(OSObject *, void *, IOExternalMethodArguments *args) {
+        if (args->scalarInputCount < 2 || !args->structureInput || (args->structureInputSize % 8) != 0) return kIOReturnBadArgument;
+        const unsigned cell = (unsigned)args->scalarInput[0];
+        const bool clear = args->scalarInput[1] != 0;
+        const unsigned count = (unsigned)(args->structureInputSize / 8);
+        const int rc = houji_camera_load_table(cell, args->structureInput, count, clear);
+        if (rc < 0) return kIOReturnError;
+        if (args->scalarOutputCount >= 1) args->scalarOutput[0] = (uint64_t)rc;
+        return kIOReturnSuccess;
+    }
     IOReturn startStream(IOExternalMethodArguments *args) {
         IOLockLock(gLock);
         for (unsigned i = 0; i < 2; ++i) {
@@ -54,12 +67,23 @@ class HoujiCameraFramesClient : public IOUserClient {
             if (!md || md->prepare() != kIOReturnSuccess) {OSSafeReleaseNULL(md); IOLockUnlock(gLock); return kIOReturnNoMemory;}
             gBuffers[i] = md;   // kept for the next client: allocating 16 MiB contiguous again later may fail
         }
-        const int error = houji_camera_stream_start(gBuffers);
+        unsigned cell = 3, w = (unsigned)kWidth, h = (unsigned)kHeight, addr = 0x2d, flags = 2, settle = 29;
+        uint64_t stride = kPitch;
+        if (args->scalarInputCount >= 7) {
+            cell = (unsigned)args->scalarInput[0];
+            w = (unsigned)args->scalarInput[1];
+            h = (unsigned)args->scalarInput[2];
+            stride = args->scalarInput[3];
+            addr = (unsigned)args->scalarInput[4];
+            flags = (unsigned)args->scalarInput[5];
+            settle = (unsigned)args->scalarInput[6];
+        }
+        const int error = houji_camera_stream_start_cfg(gBuffers, cell, w, h, stride, addr, flags, settle);
         IOLockUnlock(gLock);
         if (error) return error == -16 ? kIOReturnBusy : kIOReturnError;
         started = true;
-        args->scalarOutput[0] = kWidth; args->scalarOutput[1] = kHeight; args->scalarOutput[2] = kPitch; args->scalarOutput[3] = kBufferBytes;
-        IOLog("HOUJI CAMERA FRAMES: stream started for pid %d\n", proc_selfpid());
+        args->scalarOutput[0] = w; args->scalarOutput[1] = h; args->scalarOutput[2] = stride; args->scalarOutput[3] = kBufferBytes;
+        IOLog("HOUJI CAMERA FRAMES: stream started cell %u (%ux%u stride %llu) for pid %d\n", cell, w, h, (unsigned long long)stride, proc_selfpid());
         return kIOReturnSuccess;
     }
  public:
@@ -75,12 +99,14 @@ class HoujiCameraFramesClient : public IOUserClient {
         return kIOReturnSuccess;
     }
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *, OSObject *, void *) APPLE_KEXT_OVERRIDE {
-        static IOExternalMethodDispatch methods[3] = {   // not const: __DATA, not the full __DATA_CONST (see HoujiCamera.cpp kCameras)
+        static IOExternalMethodDispatch methods[5] = {   // not const: __DATA, not the full __DATA_CONST (see HoujiCamera.cpp kCameras)
             {&HoujiCameraFramesClient::sStart, 0, 0, 4, 0},
             {&HoujiCameraFramesClient::sState, 0, 0, 6, 0},
             {&HoujiCameraFramesClient::sStop, 0, 0, 0, 0},
+            {&HoujiCameraFramesClient::sLoadTable, 2, kIOUCVariableStructureSize, 1, 0},
+            {&HoujiCameraFramesClient::sStart, 7, 0, 4, 0},
         };
-        if (selector >= 3) return kIOReturnUnsupported;
+        if (selector >= 5) return kIOReturnUnsupported;
         return IOUserClient::externalMethod(selector, args, &methods[selector], this, nullptr);
     }
     IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE {
@@ -156,8 +182,8 @@ extern "C" void houji_camera_frames_publish(void) {
         }
         if (isp) {
             const uint32_t one = 1;
-            if (OSData *v = OSData::withBytes(&one, sizeof one)) {isp->setProperty("camera-rear", v); v->release();}
-            IOLog("HOUJI CAMERA FRAMES: /arm-io/isp %s, camera-rear=1\n", made ? "made" : "found");
+            if (OSData *v = OSData::withBytes(&one, sizeof one)) {isp->setProperty("camera-rear", v); isp->setProperty("camera-front", v); v->release();}
+            IOLog("HOUJI CAMERA FRAMES: /arm-io/isp %s, camera-rear=1 camera-front=1\n", made ? "made" : "found");
             isp->release();
         }
         armio->release();

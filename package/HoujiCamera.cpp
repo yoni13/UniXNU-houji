@@ -150,15 +150,16 @@ bool waitBits(volatile uint32_t *reg, uint32_t mask, bool set, unsigned us) {
 struct Rail {const char *name; uint32_t mv; bool keep;};   // keep: shared, left on afterwards
 struct Camera {
     const char *name; unsigned sda, scl, mclkPin, reset; int vanaGpio; uint32_t rcg, cbcr; Rail vio, vana, vdig;
+    unsigned phy; uint8_t i2cAddr; bool defaultCphy;
 };
 // cell index = position; vana with a GPIO has no rail
 // Explicit __DATA,__data: clang promotes an unwritten internal table with pointers to __DATA_CONST,__const, which the
 // prelinked collection holds to 0x120000 bytes (with HOUJI_WIFI_LINK=1 it went 184 bytes over); __DATA has room.
 __attribute__((section("__DATA,__data"))) Camera kCameras[4] = {
-    {"wide", 115, 116, 100, 108, 127, 0x15000, 0x15018, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldom2", 1250, false}},
-    {"front", 4, 5, 104, 7, -1, 0x15070, 0x15088, {"ldom5", 1800, false}, {"ldom3", 2800, false}, {"ldom1", 1100, false}},
-    {"ultra-wide", 117, 118, 101, 109, 126, 0x1501c, 0x15034, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoc2", 1104, false}},
-    {"tele", 113, 114, 103, 110, 125, 0x15054, 0x1506c, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoe1", 1104, false}},
+    {"wide", 115, 116, 100, 108, 127, 0x15000, 0x15018, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldom2", 1250, false}, 5, 0x10, true},
+    {"front", 4, 5, 104, 7, -1, 0x15070, 0x15088, {"ldom5", 1800, false}, {"ldom3", 2800, false}, {"ldom1", 1100, false}, 4, 0x10, false},
+    {"ultra-wide", 117, 118, 101, 109, 126, 0x1501c, 0x15034, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoc2", 1104, false}, 2, 0x3d, false},
+    {"tele", 113, 114, 103, 110, 125, 0x15054, 0x1506c, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoe1", 1104, false}, 1, 0x2d, false},
 };
 volatile int32_t gOnly = -1;   // a console request for one cell
 volatile unsigned gStreamVariant;   // "camera stream N": 1 scales the S5KJN1 PLL multipliers for 19.2 MHz; 2 runs MCLK at 24 MHz
@@ -265,10 +266,30 @@ unsigned runCamera(Rpmh &rpmh, unsigned cell, unsigned &total) {
 // afterwards. Nothing receives the lanes yet (no CSIPHY), so no memory is written.
 constexpr unsigned kTeleCell = 3; constexpr uint8_t kTeleAddr = 0x2d;
 volatile int32_t gStreamResult[6];   // [0] stage, [1] failed writes, [2..5] frame counter samples
-// The S5KJN1 start sequence up to (not including) streaming on: version and page writes, init_array_setting, the 4080x3072 mode, the
-// EXTCLK of the variant, then either the colour-bar test pattern (console probes) or live scene exposure/gain (iOS stream).
-void sensorProgram(unsigned &failed, bool testPattern) {
-    auto w = [&](uint16_t reg, uint16_t value) {if (!write16(kTeleAddr, reg, value)) ++failed;};
+struct CamRegEntry { uint16_t reg, val; uint8_t bytes, delayMs; uint16_t pad; };
+struct CellTable { CamRegEntry *entries; unsigned count, cap; };
+CellTable gCellTables[4];
+struct CamStreamCfg {
+    unsigned cell, width, height;
+    uint64_t stride;
+    uint8_t i2cAddr;
+    bool cphy, mclk24;
+    unsigned settle;
+};
+CamStreamCfg gActiveCfg = {kTeleCell, 4080, 3072, 5104, kTeleAddr, false, true, 29};
+
+// Program either a userspace-loaded register table (for OV32B40 front / OVX9000 wide) or the built-in GPL S5KJN1 tables (tele / ultra-wide).
+void sensorProgramCell(unsigned cell, uint8_t addr, unsigned &failed, bool testPattern) {
+    if (cell < 4 && gCellTables[cell].entries && gCellTables[cell].count > 0) {
+        const CellTable &t = gCellTables[cell];
+        for (unsigned i = 0; i < t.count; ++i) {
+            const CamRegEntry &e = t.entries[i];
+            if (!write16(addr, e.reg, e.val, e.bytes ? e.bytes : 1)) ++failed;
+            if (e.delayMs) IOSleep(e.delayMs);
+        }
+        return;
+    }
+    auto w = [&](uint16_t reg, uint16_t value) {if (!write16(addr, reg, value)) ++failed;};
     w(0x6028, 0x4000); w(0x0000, 0x0003); w(0x0000, 0x38e1); w(0x001e, 0x0007); w(0x6028, 0x4000); w(0x6010, 0x0001);
     IOSleep(6);
     w(0x6226, 0x0001);
@@ -286,6 +307,7 @@ void sensorProgram(unsigned &failed, bool testPattern) {
         w(0x0204, 0x0100);   // analog gain: 8x (0x0020 = 1x; max 16x = 0x0200)
     }
 }
+void sensorProgram(unsigned &failed, bool testPattern) { sensorProgramCell(kTeleCell, kTeleAddr, failed, testPattern); }
 void streamTele(Rpmh &rpmh) {
     volatile int32_t *r = gStreamResult;
     for (unsigned i = 0; i < 6; ++i) r[i] = 0;
@@ -390,32 +412,62 @@ const PhyReg kLaneRegs[] = {
     {0x0c38, 0xfe, 0}, {0x0c2c, 0x01, 0}, {0x0c34, 0x0f, 0}, {0x0c1c, 0x0a, 0}, {0x0c14, 0x60, 0}, {0x0c3c, 0xb8, 0}, {0x0c04, 0x0c, 0},
     {0x0c20, 0x00, 0}, {0x0c08, 0x19, 2}, {0x0c10, 0x52, 0},
 };
-// csiphy_reset, then csiphy_lanes_enable for data lanes 0-3 and the clock lane (CTRL5: CLK_ENABLE bit 7 and bit 2 * position of each data
-// lane, 0xd5), COMMON_PWRDN_B, CTRL7 2, the lane table (209 us after each lane's 0x94 = 7 write, its delay_us), the IRQ masks (CTRL11-21)
-// off.
-void csiphy1Up() {
+// csiphy_reset, then csiphy_lanes_enable:
+// - D-PHY 4-lane: CTRL5 = 0xd5 (lanes 0-3 + clock), kLaneRegs with settle count
+// - C-PHY 3-trio: CTRL5 = 0x2a (trios 0-2), csiphy_3ph_v2_2_0_reg + 2.5 Gsps AFE settings (cam_csiphy_2_2_0_hwreg.h)
+void csiphyUp(bool cphy, unsigned settle) {
     phyCtrl(0) = 1u; dsb(); IODelay(5000); phyCtrl(0) = 0u; dsb();
-    phyCtrl(5) = 0xd5u; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
-    for (const PhyReg &r : kLaneRegs) {
-        gCsiphy1.va[r.addr / 4] = r.type == 2 ? kSettleCount : r.value; dsb();
-        if ((r.addr & 0xff) == 0x94 && r.value == 0x07) IODelay(209);
+    if (cphy) {
+        phyCtrl(5) = 0x2au; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
+        for (unsigned t = 0; t < 3; ++t) {
+            const uint32_t b = 0x0200u + t * 0x0400u;
+            gCsiphy1.va[(b + 0xf4) / 4] = 0x00u; gCsiphy1.va[(b + 0xf8) / 4] = 0x00u;
+            gCsiphy1.va[(b + 0xfc) / 4] = 0x00u; gCsiphy1.va[(b + 0xf0) / 4] = 0xefu; dsb(); IODelay(211);
+        }
+        for (unsigned t = 0; t < 3; ++t) {
+            const uint32_t b = 0x0200u + t * 0x0400u;
+            // Base 3ph lane settings (csiphy_3ph_v2_2_0_reg)
+            gCsiphy1.va[(b + 0x04) / 4] = 0x00u; gCsiphy1.va[(b + 0xe4) / 4] = 0x00u;
+            gCsiphy1.va[(b + 0xe8) / 4] = 0x7fu; gCsiphy1.va[(b + 0xec) / 4] = 0x7fu;
+            gCsiphy1.va[(b + 0x18) / 4] = 0x3eu; gCsiphy1.va[(b + 0x1c) / 4] = 0x41u;
+            gCsiphy1.va[(b + 0x20) / 4] = 0x41u; gCsiphy1.va[(b + 0x24) / 4] = 0x7fu;
+            gCsiphy1.va[(b + 0x28) / 4] = 0x00u; gCsiphy1.va[(b + 0x2c) / 4] = 0x00u;
+            gCsiphy1.va[(b + 0x64) / 4] = 0x01u; gCsiphy1.va[(b + 0x44) / 4] = 0xb2u;
+            gCsiphy1.va[(b + 0x110) / 4] = 0x35u; gCsiphy1.va[(b + 0xbc) / 4] = 0xd0u;
+            gCsiphy1.va[(b + 0x54) / 4] = 0x00u; gCsiphy1.va[(b + 0x40) / 4] = 0x00u;
+            gCsiphy1.va[(b + 0x60) / 4] = 0xa8u; gCsiphy1.va[(b + 0x84) / 4] = 0x00u;
+            gCsiphy1.va[(b + 0x90) / 4] = 0x02u;
+            // 2.5 Gsps AFE & settle settings (datarate_220_2p5Gsps)
+            gCsiphy1.va[(b + 0x68) / 4] = 0xf1u; gCsiphy1.va[(b + 0x94) / 4] = 0x01u;
+            gCsiphy1.va[(b + 0x78) / 4] = 0x20u; gCsiphy1.va[(b + 0x88) / 4] = 0x20u;
+            gCsiphy1.va[(b + 0x6c) / 4] = 0x05u; gCsiphy1.va[(b + 0x8c) / 4] = 0x37u;
+            gCsiphy1.va[(b + 0x70) / 4] = 0x00u; gCsiphy1.va[(b + 0x74) / 4] = 0x03u;
+            gCsiphy1.va[(b + 0x0c) / 4] = settle & 0xffu; gCsiphy1.va[(b + 0x08) / 4] = (settle >> 8) & 0xffu;
+            gCsiphy1.va[(b + 0x10) / 4] = 0x00u; gCsiphy1.va[(b + 0x14) / 4] = 0x00u;
+            dsb();
+        }
+        IODelay(10);
+    } else {
+        phyCtrl(5) = 0xd5u; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
+        for (const PhyReg &r : kLaneRegs) {
+            gCsiphy1.va[r.addr / 4] = r.type == 2 ? settle : r.value; dsb();
+            if ((r.addr & 0xff) == 0x94 && r.value == 0x07) IODelay(209);
+        }
     }
     for (unsigned n = 11; n < 22; ++n) phyCtrl(n) = 0u;
     dsb();
 }
 void csiphy1Down() {phyCtrl(5) = 0u; phyCtrl(6) = 0u; dsb();}
 
-// CSID lite 0 (gen3, CSID 880): CSI2 RX CFG0 0x200 (4 lanes as 3, lane select 0x3210, PHY 1 + 1), CFG1 0x204 (ECC correction); RDI 0
-// CFG0 0x500 (timestamp, stobe select, payload-only decode 0xf, DT 0x2b RAW10, VC 0, enable bit 31), CTRL 0x504, CFG1 0x510 (MIPI
-// packing, pixel store, drop and crop enables), IRQ subsample 0x548/0x54c; RUP/AUP 0x18; RX status 0x9c, buffer done 0x8c (bit 1: lite
-// RDI 0), RDI 0 status 0xec (bit 23 RUP done), byte counters 0x520/0x524.
+// CSID lite 0 (gen3, CSID 880): CSI2 RX CFG0 0x200 (D-PHY: 4 lanes as 3, 0x3210; C-PHY: 3 trios as 2, 0x0210, phy_type bit 24),
+// PHY select (phy + 1) << 20, CFG1 0x204 (ECC correction); RDI 0 CFG0 0x500 (DT 0x2b RAW10, VC 0, enable bit 31).
 volatile uint32_t &csid(uint32_t off) {return gCsidLite0.va[off / 4];}
-void csidConfigure() {
+void csidConfigure(unsigned phy, bool cphy) {
     // buf done RDI 0, CSI2 RX and RDI 0 status: clear, IRQ_CMD clear, then masks (csid_reset; cam_ife_csid880.h irq_mask_all) so the
     // status registers latch; no interrupt is routed to a handler, everything here is polled.
     csid(0x94) = 2u; csid(0xa4) = 0xfffffffu; csid(0xf4) = 0xffffffffu; csid(0x14) = 1u; dsb();
     csid(0x90) = 2u; csid(0xa0) = 0xfffffffu; csid(0xf0) = 0xffffffffu; dsb();
-    csid(0x208) = 1u | (1u << 1) | (0x2bu << 4); dsb();   // capture long (DT 0x2b, VC 0) and short packets for the report
+    csid(0x208) = 1u | (1u << 1) | (cphy ? (1u << 2) : 0u) | (0x2bu << 4) | (cphy ? (0x2bu << 20) : 0u); dsb();
     csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (0x2bu << 16); dsb();
     // CFG1: MIPI packing and pixel store only. With mainline's drop and crop enables (bits 5-8) and the drop patterns at their reset
     // values, RDI 0 reported FRAME_DROP_SOF/SOL/EOL for every frame and passed none on (root566; cam_ife_csid880.h path_irq_desc).
@@ -424,7 +476,9 @@ void csidConfigure() {
     csid(0x540) = 0u; csid(0x544) = 1u; csid(0x558) = 0u; csid(0x55c) = 1u; csid(0x560) = 0u; csid(0x564) = 1u; dsb();
     csid(0x54c) = 0u; csid(0x548) = 1u; csid(0x504) = 0u; dsb();
     csid(0x500) |= 1u << 31; dsb();
-    csid(0x200) = 3u | (0x3210u << 4) | (2u << 20); csid(0x204) = 1u; dsb();
+    if (cphy) csid(0x200) = 2u | (0x0210u << 4) | ((phy + 1u) << 20) | (1u << 24);
+    else      csid(0x200) = 3u | (0x3210u << 4) | ((phy + 1u) << 20);
+    csid(0x204) = 1u; dsb();
 }
 void csidStop() {csid(0x504) = 0u; csid(0x500) = 0u; csid(0x200) = 0u; dsb();}
 
@@ -481,9 +535,10 @@ uint32_t camnocQchannelOn() {
 IOBufferMemoryDescriptor *gStreamMd[2];
 volatile bool gStreamRun;
 volatile uint64_t gStreamSeq, gStreamLatest, gStreamTimeouts, gStreamStarted;
-void streamLoop(uint8_t *const va[2], const uint64_t pa[2]) {
+void streamLoop(uint8_t *const va[2], const uint64_t pa[2], uint64_t frameBytes) {
     unsigned cur = 0, idle = 0;
     gStreamSeq = 0; gStreamTimeouts = 0;
+    if (!frameBytes || frameBytes > kCaptureBytes) frameBytes = kCaptureBytes;
     while (gStreamRun && idle < 25) {
         bool frame = false;   // slept, not spun: a spinning poll would hold a core for most of every 33 ms frame
         for (unsigned ms = 0; ms < 200 && !(frame = (csid(0x8c) & (1u << 1)) != 0); ++ms) IOSleep(1);
@@ -494,7 +549,7 @@ void streamLoop(uint8_t *const va[2], const uint64_t pa[2]) {
         cur ^= 1u;
         vfe(kWm0 + 0x04) = (uint32_t)(pa[cur] >> 8); dsb();
         csid(0x18) = (1u << 4) | (1u << 20); dsb();                  // RUP/AUP: the next frame goes to the other buffer
-        cleanInvalidate(va[done], kStride * kHeight);                // the client's mapping reads memory, not stale lines
+        cleanInvalidate(va[done], frameBytes);                       // the client's mapping reads memory, not stale lines
         gStreamLatest = done;
         gStreamSeq = gStreamSeq + 1;
     }
@@ -505,18 +560,33 @@ void streamLoop(uint8_t *const va[2], const uint64_t pa[2]) {
 void captureTele(Rpmh &rpmh) {
     volatile int32_t *r = gCaptureResult;
     IOBufferMemoryDescriptor *const *streamMd = gStreamRun ? gStreamMd : nullptr;
+    const CamStreamCfg cfg = streamMd ? gActiveCfg : CamStreamCfg{
+        (gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell,
+        4080, 3072, 5104,
+        kCameras[(gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell].i2cAddr,
+        kCameras[(gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell].defaultCphy,
+        ((gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell) >= 2,   // 24 MHz for S5KJN1, 19.2 MHz for OV
+        29,
+    };
+    const unsigned cell = cfg.cell < 4 ? cfg.cell : kTeleCell;
+    const unsigned phy = kCameras[cell].phy;
+    const uint64_t phyBase = 0x0ace4000ull + (uint64_t)phy * 0x2000ull;
+    const uint32_t phyTimerRcg = phy ? (0x15104u + (phy - 1u) * 0x20u) : 0x150e0u;
+    const uint32_t phyTimerCbcr = phy ? (0x1511cu + (phy - 1u) * 0x20u) : 0x150f8u;
+    const uint32_t phyCbcr = phy ? (0x15120u + (phy - 1u) * 0x20u) : 0x150fcu;
     for (unsigned i = 0; i < 8; ++i) r[i] = 0;
-    gStreamVariant = 2;   // 24 MHz MCLK: the mode table's EXTCLK and PLLs as written
-    const Powered pw = powerUp(rpmh, kTeleCell);
+    gStreamVariant = cfg.mclk24 ? 2u : 0u;   // 24 MHz for S5KJN1 GPL tables, 19.2 MHz for OV vendor tables
+    const Powered pw = powerUp(rpmh, cell);
     IOBufferMemoryDescriptor *md = nullptr;
     unsigned branchesOn = 0;
-    bool windows = false, gccAxi = false, mm1 = false;
+    bool phyClksOn = false, windows = false, gccAxi = false, mm1 = false;
     uint32_t qctrl = 0xffffffffu;
     do {
         r[0] = 10;
         if (!pll0On()) {r[0] = -10; break;}
         bool rcgs = true;
         for (const Rcg &c : kCaptureRcgs) if (!rcgSet(c.cmd, c.src, c.div)) {IOLog("HOUJI CAMERA: RCG %x not updated\n", c.cmd); rcgs = false;}
+        if (phy != 1 && !rcgSet(phyTimerRcg, 1, 5)) {IOLog("HOUJI CAMERA: PHY%u timer RCG %x not updated\n", phy, phyTimerRcg); rcgs = false;}
         if (!rcgs) {r[0] = -11; break;}
         gGcc.va[kGccCameraHfAxi / 4] |= 1u; gGcc.va[kGccCameraSfAxi / 4] |= 1u; dsb(); gccAxi = true;   // before the CAMNOC branches
         gCamcc.va[kCamccCoreAhb / 4] |= 1u; dsb(); IODelay(10);
@@ -524,12 +594,16 @@ void captureTele(Rpmh &rpmh) {
             if (!branchOn(off)) {IOLog("HOUJI CAMERA: branch %x halted (%08x)\n", off, (unsigned)gCamcc.va[off / 4]); r[0] = -12;}
             ++branchesOn;
         }
+        if (phy != 1) {
+            if (!branchOn(phyCbcr) || !branchOn(phyTimerCbcr)) {IOLog("HOUJI CAMERA: PHY%u branch halted\n", phy); r[0] = -12;}
+            phyClksOn = true;
+        }
         if (r[0] == -12) break;
         // RCG CMD (bit 31 ROOT_OFF) of every source used, and the XO source of the CAMNOC's XO clocks (0x132d4)
-        IOLog("HOUJI CAMERA: RCG cmd slow-ahb %08x camnoc %08x ife-lite %08x lite-csid %08x cphy-rx %08x phytimer %08x fast-ahb %08x xo %08x\n",
-              (unsigned)gCamcc.va[0x10034 / 4], (unsigned)gCamcc.va[0x1325c / 4], (unsigned)gCamcc.va[0x13000 / 4], (unsigned)gCamcc.va[0x13028 / 4],
-              (unsigned)gCamcc.va[0x1104c / 4], (unsigned)gCamcc.va[0x15104 / 4], (unsigned)gCamcc.va[0x10018 / 4], (unsigned)gCamcc.va[0x132d4 / 4]);
-        if (!mapWindow(gCsiphy1, kCsiphy1, 0x2000) || !mapWindow(gCsidLite0, kCsidLite0, 0x1000) || !mapWindow(gVfeLite0, kVfeLite0, 0x2000)) {
+        IOLog("HOUJI CAMERA: cell %u (%s) phy %u (%s) addr 0x%02x %ux%u stride %llu mclk %s\n",
+              cell, kCameras[cell].name, phy, cfg.cphy ? "CPHY" : "DPHY", cfg.i2cAddr, cfg.width, cfg.height,
+              (unsigned long long)cfg.stride, cfg.mclk24 ? "24MHz" : "19.2MHz");
+        if (!mapWindow(gCsiphy1, phyBase, 0x2000) || !mapWindow(gCsidLite0, kCsidLite0, 0x1000) || !mapWindow(gVfeLite0, kVfeLite0, 0x2000)) {
             r[0] = -13; break;
         }
         windows = true;
@@ -574,12 +648,12 @@ void captureTele(Rpmh &rpmh) {
         mm1 = rpmh.bcm("MM1", 1, 1);
         IOLog("HOUJI CAMERA: ldoi2 %s, BCM MM1 %s\n", l2i ? "on" : "not in cmd-db", mm1 ? "enabled" : "not in cmd-db");
         const bool wm = vfeWmStart(pa);
-        csidConfigure();
-        csiphy1Up();
+        csidConfigure(phy, cfg.cphy);
+        csiphyUp(cfg.cphy, cfg.settle ? cfg.settle : kSettleCount);
         phyCtrl(6) |= 1u << 1; dsb();   // SHOW_REV_ID (csiphy_hw_version_read: status 12-15)
         uint32_t phyRev = 0;
         for (unsigned n = 0; n < 4; ++n) phyRev |= (gCsiphy1.va[(0x1000 + 0xb0 + 4 * (12 + n)) / 4] & 0xff) << (8 * n);
-        IOLog("HOUJI CAMERA: CSID version %08x, CSIPHY 1 version %08x\n", (unsigned)csid(0x0), phyRev);
+        IOLog("HOUJI CAMERA: CSID version %08x, CSIPHY %u version %08x\n", (unsigned)csid(0x0), phy, phyRev);
         phyCtrl(6) &= ~(1u << 1); dsb();
         r[1] = (int32_t)phyRev;
         r[0] = 17;
@@ -594,26 +668,26 @@ void captureTele(Rpmh &rpmh) {
         vfe(0x40) |= 1u; vfe(0x74) = 3u; vfe(0x24) = 0xffffffffu; vfe(0x28) = 0xffffffffu; vfe(0x218) = 0xffffffffu; vfe(kWm0 + 0x84) = 1u; dsb();
         dumpRegs("vfe-before", gVfeLite0, 0x0, 0x80);
         unsigned failed = 0;
-        sensorProgram(failed, !streamMd);
+        sensorProgramCell(cell, cfg.i2cAddr, failed, !streamMd);
         r[0] = 18;
-        write16(kTeleAddr, 0x0100, 0x01, 1);
-        if (streamMd) {gStreamStarted = gStreamStarted + 1; streamLoop(vas, pas);}
+        write16(cfg.i2cAddr, 0x0100, 0x01, 1);
+        if (streamMd) {gStreamStarted = gStreamStarted + 1; streamLoop(vas, pas, cfg.stride * cfg.height);}
         const bool done = streamMd ? gStreamSeq != 0 : waitBits(&csid(0x8c), 1u << 1, true, 500000);
         const bool rup = csid(0xec) & (1u << 23);
-        const int frames = read16(kTeleAddr, 0x0005);
-        uint32_t phy[11];
-        for (unsigned n = 0; n < 11; ++n) phy[n] = gCsiphy1.va[(0x1000 + 0xb0 + 4 * n) / 4] & 0xff;
+        const int frames = read16(cfg.i2cAddr, 0x0005);
+        uint32_t phySt[11];
+        for (unsigned n = 0; n < 11; ++n) phySt[n] = gCsiphy1.va[(0x1000 + 0xb0 + 4 * n) / 4] & 0xff;
         IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x short %08x %08x long %08x %08x rdi %08x top %08x, phy status %02x %02x %02x %02x %02x %02x"
               " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248), (unsigned)csid(0x218),
-              (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c), phy[0], phy[1],
-              phy[2], phy[3], phy[4], phy[5], phy[6], phy[7], phy[8], phy[9], phy[10]);
+              (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c), phySt[0], phySt[1],
+              phySt[2], phySt[3], phySt[4], phySt[5], phySt[6], phySt[7], phySt[8], phySt[9], phySt[10]);
         dumpRegs("vfe-after", gVfeLite0, 0x0, 0x80); dumpRegs("vfe-after", gVfeLite0, 0x200, 0x280); dumpRegs("vfe-after", gVfeLite0, 0x2c0, 0x2e0);
         dumpRegs("vfe-after", gVfeLite0, 0x460, 0x4a0);
         dumpRegs("csid-after", gCsidLite0, 0x7c, 0x9c); dumpRegs("csid-after", gCsidLite0, 0x580, 0x600);
         houji_smmu_global_fault(gf, false);
         IOLog("HOUJI CAMERA: SMMU global fault after: sGFSR %08x syn %08x stream-id %08x %08x; WM0 cfg %08x addr %08x, VFE lite %08x %08x\n",
               gf[0], gf[1], gf[2], gf[3], (unsigned)vfe(kWm0), (unsigned)vfe(kWm0 + 0x04), (unsigned)vfe(0x0), (unsigned)vfe(0x4));
-        write16(kTeleAddr, 0x0100, 0x00, 1);
+        write16(cfg.i2cAddr, 0x0100, 0x00, 1);
         IOSleep(50);
         r[2] = (int32_t)csid(0x9c); r[3] = (int32_t)csid(0x8c); r[4] = (int32_t)csid(0x520); r[5] = (int32_t)csid(0x524);
         csidStop(); csiphy1Down(); vfe(kWm0) = 0u; dsb();
@@ -653,10 +727,11 @@ void captureTele(Rpmh &rpmh) {
     if (gCpasTop.va) release(gCpasTop);
     if (windows) {release(gCsiphy1); release(gCsidLite0); release(gVfeLite0);}
     if (mm1) rpmh.bcm("MM1", 0, 0);
+    if (phyClksOn) {gCamcc.va[phyCbcr / 4] &= ~1u; gCamcc.va[phyTimerCbcr / 4] &= ~1u; dsb();}
     for (unsigned i = branchesOn; i--;) {gCamcc.va[kCaptureBranches[i] / 4] &= ~1u; dsb();}
     if (gccAxi) {gCamcc.va[kCamccCoreAhb / 4] &= ~1u; gGcc.va[kGccCameraSfAxi / 4] &= ~1u; gGcc.va[kGccCameraHfAxi / 4] &= ~1u; dsb();}
     if (md) {md->complete(); md->release();}
-    powerDown(rpmh, kTeleCell, pw);
+    powerDown(rpmh, cell, pw);
     IOLog("HOUJI CAMERA CAPTURE: stage %d\n", (int)r[0]);
 }
 volatile bool gCaptureRequest;   // "camera capture"
@@ -709,8 +784,33 @@ void cameraThread(void *, wait_result_t) {
 
 // HoujiCameraService.cpp: start streaming into the two buffers (each 16 MiB, physically contiguous, prepared), stop, and the state:
 // [0] sequence of the latest frame, [1] its buffer index, [2] running, [3] empty polls, [4] stage of the capture, [5] starts.
-extern "C" int houji_camera_stream_start(IOBufferMemoryDescriptor *buffers[2]) {
+extern "C" int houji_camera_load_table(unsigned cell, const void *data, unsigned count, bool clear) {
+    if (cell >= 4 || count > 4096) return -22;
+    CellTable &t = gCellTables[cell];
+    if (!t.entries) {
+        t.entries = static_cast<CamRegEntry *>(IOMallocData(4096 * sizeof(CamRegEntry)));
+        if (!t.entries) return -12;
+        t.cap = 4096;
+        t.count = 0;
+    }
+    if (clear) t.count = 0;
+    if (t.count + count > t.cap) return -28;
+    if (count && data) memcpy(t.entries + t.count, data, count * sizeof(CamRegEntry));
+    t.count += count;
+    return (int)t.count;
+}
+extern "C" int houji_camera_stream_start_cfg(IOBufferMemoryDescriptor *buffers[2], unsigned cell, unsigned width, unsigned height,
+                                             uint64_t stride, unsigned i2cAddr, unsigned flags, unsigned settle) {
+    if (cell >= 4) return -22;
     if (gStreamRun || (native_camera_stats[0] > 0 && native_camera_stats[0] != 7)) return -16;   // EBUSY
+    gActiveCfg.cell = cell;
+    gActiveCfg.width = width ? width : 4080;
+    gActiveCfg.height = height ? height : 3072;
+    gActiveCfg.stride = stride ? stride : ((gActiveCfg.width * 10ull / 8ull + 15ull) & ~15ull);
+    gActiveCfg.i2cAddr = i2cAddr ? (uint8_t)i2cAddr : kCameras[cell].i2cAddr;
+    gActiveCfg.cphy = (flags & 1u) != 0;
+    gActiveCfg.mclk24 = (flags & 2u) != 0;
+    gActiveCfg.settle = settle ? settle : kSettleCount;
     gStreamMd[0] = buffers[0]; gStreamMd[1] = buffers[1];
     gStreamRun = true;
     gStreamRequest = false; gCaptureRequest = true;
@@ -719,6 +819,9 @@ extern "C" int houji_camera_stream_start(IOBufferMemoryDescriptor *buffers[2]) {
     if (kernel_thread_start(cameraThread, nullptr, &t) != KERN_SUCCESS) {gStreamRun = false; return -12;}
     thread_deallocate(t);
     return 0;
+}
+extern "C" int houji_camera_stream_start(IOBufferMemoryDescriptor *buffers[2]) {
+    return houji_camera_stream_start_cfg(buffers, kTeleCell, 4080, 3072, 5104, kTeleAddr, 2u, 29);
 }
 extern "C" void houji_camera_stream_stop(void) {gStreamRun = false;}
 extern "C" void houji_camera_stream_state(uint64_t out[6]) {
@@ -731,7 +834,7 @@ extern "C" void houji_camera_report(void) {
     if (s[0]) IOLog("HOUJI CAMERA STATE: stage=%d rails=%x mclk=%08x devices=%d %03x %03x %03x %03x gdsc=%08x cells=%x\n", s[0], s[1],
                     (unsigned)s[2], s[3], s[4], s[5], s[6], s[7], (unsigned)s[8], s[9]);
 }
-// USB console "camera probe [CELL]", "camera stream [VARIANT]", "camera capture": run it (again, once the previous run has finished
+// USB console "camera probe [CELL]", "camera stream [VARIANT]", "camera capture [CELL]": run it (again, once the previous run has finished
 // (stage 7) or failed); anything else prints the last result
 extern "C" void houji_camera_command(const char *what) {
     const bool stream = !strncmp(what, "stream", 6), capture = !strncmp(what, "capture", 7);
@@ -740,7 +843,8 @@ extern "C" void houji_camera_command(const char *what) {
     gStreamRequest = stream;
     gCaptureRequest = capture;
     gStreamVariant = (stream && what[6] == ' ' && what[7] >= '0' && what[7] <= '9') ? (unsigned)(what[7] - '0') : 0;
-    gOnly = (!stream && what[5] == ' ' && what[6] >= '0' && what[6] <= '3') ? what[6] - '0' : -1;
+    const unsigned off = capture ? 7 : 5;
+    gOnly = (!stream && what[off] == ' ' && what[off + 1] >= '0' && what[off + 1] <= '3') ? what[off + 1] - '0' : -1;
     if (!native_camera_stats[0]) native_camera_stats[0] = 7;
     thread_t t = nullptr;
     if (kernel_thread_start(cameraThread, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);

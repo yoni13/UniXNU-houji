@@ -501,9 +501,9 @@ extern "C" void houji_cpu_l3(int op, unsigned value) {
           khz[5], khz[6], khz[7], khz[8], khz[9], khz[10], khz[11], khz[12], khz[13], khz[14], khz[15], khz[16], khz[17], khz[18], khz[19]);
 }
 
-// Boot argument houji_l3=0|1|2 (houji_cpu_l3_follow); default 1 (follow CPU, top row while touched or drawing).
+// Boot argument houji_l3=0|1|2 (houji_cpu_l3_follow); default 0 (leave L3 alone for cooler thermals).
 unsigned houji_l3_mode_arg(void) {
-    unsigned mode = 1;
+    unsigned mode = 0;
     PE_parse_boot_argn("houji_l3", &mode, sizeof(mode));
     if (mode <= 2) gL3Mode = mode;
     if (gL3Mode) IOLog("HOUJI L3: mode %u\n", gL3Mode);
