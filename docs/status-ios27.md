@@ -239,6 +239,28 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
         GOP framebuffer. Hooking `setSyncStrategy:` → `0` (immediate) and `setFenceSupportEnabled:` → `NO` in `houjicamplg.m` fixed
         live updates (`root641`: `1,338,609 / 1,400,000` viewfinder pixels updated over 4 s, AE converged smoothly to sharp,
         neutral-WB live video).
+      - **YUV `IOSurfaceUseCount` fix, motion-glitch fix, multi-camera & zoom switching (`a617d62`–`a32ff93`, `root657`–`root677`, `gpu75`, `leanlc167`):**
+        - `scripts/adrenometal-zzzzzzzzzzzzzzzzz-yuv-no-usecount.patch` (`a617d62`, `gpu75`) skips `IOSurfaceIncrementUseCount` on
+          multi-plane YUV textures in `-[NBTexture countUse]`, eliminating `CVPixelBufferPool` starvation (`0` drops across 660+
+          continuous live frames in `root657`–`root658`).
+        - Write-combined `IOSurface`s (`kIOSurfaceMapWriteCombineCache = 4 << 8`) + `dsb sy` + 4-thread `dispatch_apply(4, ...)`
+          `1280×960` 4:3 demosaic (`6b61d63`, `2a9923c`, `root661`–`root677`) eliminated 64-byte CPU cache-line motion stripes and cut
+          demosaic time to 3.6–14 ms/frame.
+        - Generalized `package/HoujiCamera.cpp` and `package/HoujiCameraService.cpp` (`257d354`–`caf0c32`) for all 4 physical camera
+          cells (`0..3`), dynamic CSIPHY/camcc clocks, runtime userspace sensor table loading (`selector 3`), `camera-front=1` on
+          `/arm-io/isp`, and 24 MiB DMA buffers; defaulted `houji_l3=0` in `HoujiCpuDvfs.cpp` (`96372f5`).
+        - **3 of 4 physical cameras verified live in native `Camera.app` (`root662`–`root677`, `leanlc167`):**
+          - **Tele (`cell 3`, S5KJN1, CSIPHY 1, D-PHY):** live at `2×` (`4080×3072` RAW10, 0 ECC/CRC errors).
+          - **Ultra-Wide (`cell 2`, S5KJN1, CSIPHY 2, D-PHY):** live at `1×` (`4080×3072` RAW10, 0 ECC/CRC errors, sharp full-desk FOV).
+          - **Front (`cell 1`, OV32B40, CSIPHY 4, D-PHY):** live via Front/Back flip (`3264×2448` RAW10, BGGR, 180° flip, `Position=2` / `PortTypeFront`).
+          - **Live zoom switching & Front/Back flip (`root677`):** `houjicamplg.m` hooks `BWFigVideoCaptureDevice` (`setZoomFactor:`,
+            `rampToVideoZoomFactor:withRampType:rate:duration:commandID:`, `rampToVideoZoomFactor:withTuning:commandID:`) and
+            `BWZoomCommandHandler`, publishing requested zoom via sandbox-safe `<notify.h>` (`org.unixnu.houjicam.zoom`). `Camera.app`
+            switches `2× (cell 3) ↔ 1× (cell 2)` in **~102 ms** and Back ↔ Front (`cell 1`) in **~158 ms** with zero synthetic bars.
+        - **Cell 0 (`wide`, OVX9000, CSIPHY 5, 3-trio C-PHY):** Streams at `3.0 Gsps` (`settle=32`, `cdr=0x17`) with `chain28` stream-on,
+          locking all 3 trios with **0 ECC and 0 CRC errors** across 125,000+ packets (`SOF` at 30.0 fps, `VC=0 DT=0x2d` RAW14 `WC=7168`,
+          `VC=1 DT=0x2b` PDAF `WC=5120`) and writing Row 0 (`6378` nonzero bytes of real pixels) to RAM, but still stalls after Row 0
+          without `EOF` (`rx` bit 11 `ERROR_CPHY_EOT_RECEPTION` + bit 24 `ERROR_UNBOUNDED_FRAME`, `rdi=0x20f11dd0` `CCIF_VIOLATION`).
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
