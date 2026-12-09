@@ -74,13 +74,20 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     uint64_t _frame;
     io_connect_t _connect;              // the kernel's frames, 0 without them
     mach_vm_address_t _raw[2];
-    uint64_t _rawWidth, _rawHeight, _rawPitch, _lastSeq, _camera;
+    uint64_t _rawWidth, _rawHeight, _rawPitch, _lastSeq, _camera, _overruns;
+    volatile BOOL _streaming;
+    uint16_t _sxs[kWidth];
+    uint8_t _gamma[1025];
     float _gain, _rGain, _bGain;
     uint8_t _lutR[256], _lutG[256], _lutB[256];
 }
 - (instancetype)init {
     if (!(self = [super init])) return nil;
     _queue = dispatch_queue_create("houjicamd.frames", DISPATCH_QUEUE_SERIAL);
+    for (int i = 0; i <= 1024; ++i) {
+        int out = (int)(255.0f * powf((float)i / 1024.0f, 1.0f / 2.2f) + 0.5f);
+        _gamma[i] = (uint8_t)(out < 0 ? 0 : (out > 255 ? 255 : out));
+    }
     static const OSType kPixelFormats[2] = {
         kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
         kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -91,9 +98,11 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kPixelFormats[i], kWidth, kHeight, NULL, &_descriptions[i]);
         [fmts addObject:[[CMIOExtensionStreamFormat alloc] initWithFormatDescription:_descriptions[i] maxFrameDuration:duration
                                                                     minFrameDuration:duration validFrameDurations:nil]];
+        // Write-combined IOSurface (kIOSurfaceMapWriteCombineCache = 4 << 8): CPU writes bypass L1/L2/L3 cache straight to DRAM
+        // so Adreno GPU never reads stale 64-byte cache lines when objects move (root660).
         NSDictionary *attributes = @{(id)kCVPixelBufferWidthKey: @(kWidth), (id)kCVPixelBufferHeightKey: @(kHeight),
                                      (id)kCVPixelBufferPixelFormatTypeKey: @(kPixelFormats[i]),
-                                     (id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+                                     (id)kCVPixelBufferIOSurfacePropertiesKey: @{@"IOSurfaceCacheMode": @(4 << 8)}};
         CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attributes, &_pools[i]);
     }
     _formats = [fmts copy];
@@ -178,6 +187,9 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames map %u: 0x%x", i, kr); [self closeCamera]; return; }
     }
     _lastSeq = 0;
+    _overruns = 0;
+    const uint64_t left = 16, usableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
+    for (unsigned x = 0; x < kWidth; ++x) _sxs[x] = (uint16_t)((left + x * usableW / kWidth) & ~1u);
     logf_("camera stream %llux%llu pitch %llu", (unsigned long long)_rawWidth, (unsigned long long)_rawHeight, (unsigned long long)_rawPitch);
 }
 - (void)closeCamera {
@@ -188,12 +200,22 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     _connect = 0;
     logf_("camera stream closed after %llu camera frames", (unsigned long long)_camera);
 }
-// The newest kernel frame into the 420v buffer: false when there is none (yet).
-- (BOOL)fillFromCamera:(CVPixelBufferRef)buffer {
-    if (!_connect) return NO;
+// The newest kernel frame into the 420v buffer: 1 = filled, 0 = no frame yet, -1 = torn (buffer overwritten mid-read, skip).
+- (int)fillFromCamera:(CVPixelBufferRef)buffer {
+    if (!_connect) return 0;
     uint64_t st[6] = {}; uint32_t n = 6;
-    if (IOConnectCallScalarMethod(_connect, 1, NULL, 0, st, &n) != KERN_SUCCESS || !st[0] || st[1] > 1 || !_raw[st[1]]) return NO;
-    _lastSeq = st[0];
+    // Phase-lock to kernel buf_done: wait up to 40 ms for a fresh sequence so we start reading immediately after cleanInvalidate
+    // (~40 ms before the IFE can wrap around onto this buffer in the 2-buffer ring).
+    for (int wait = 0; wait < 40 && _streaming; ++wait) {
+        n = 6;
+        if (IOConnectCallScalarMethod(_connect, 1, NULL, 0, st, &n) != KERN_SUCCESS) return 0;
+        if (st[0] && st[0] != _lastSeq && st[1] <= 1 && _raw[st[1]]) break;
+        usleep(1000);
+    }
+    if (!st[0] || st[1] > 1 || !_raw[st[1]]) return 0;
+    const uint64_t seq0 = st[0];
+    _lastSeq = seq0;
+    const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const uint8_t *raw = (const uint8_t *)_raw[st[1]];
     // 16:9 out of the 4:3 frame, trimming 16 edge columns on each side (sensor optical-black/border artifact).
     const uint64_t left = 16, usableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
@@ -203,8 +225,7 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     CVPixelBufferLockBaseAddress(buffer, 0);
     uint8_t *yp = CVPixelBufferGetBaseAddressOfPlane(buffer, 0), *uvp = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
     const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
-    static uint16_t sxs[kWidth];
-    for (unsigned x = 0; x < kWidth; ++x) sxs[x] = (uint16_t)((left + x * usableW / kWidth) & ~1u);
+    const uint16_t *sxs = _sxs;
     // Lightweight AE + Gray-World AWB + black-level subtraction (S5KJN1 OB=64 in RAW10 -> 16 in 8-bit) + sRGB gamma LUTs.
     if (_gain < 1.0f) { _gain = 4.0f; _rGain = 1.35f; _bGain = 1.45f; }
     uint64_t sumR = 0, sumG = 0, sumB = 0;
@@ -236,36 +257,62 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     if (tB < 0.85f) tB = 0.85f; if (tB > 2.2f) tB = 2.2f;
     _rGain = _rGain * 0.90f + tR * 0.10f;
     _bGain = _bGain * 0.90f + tB * 0.10f;
-    const float gains[3] = { _gain * _rGain, _gain, _gain * _bGain };
+    const float gains[3] = { _gain * _rGain * (1024.0f / 239.0f), _gain * (1024.0f / 239.0f), _gain * _bGain * (1024.0f / 239.0f) };
     uint8_t *luts[3] = { _lutR, _lutG, _lutB };
+    const uint8_t *gamma = _gamma;
     for (int c = 0; c < 3; ++c) {
-        for (int v = 0; v < 256; ++v) {
-            float lin = (v > 16) ? ((float)(v - 16) * gains[c] / 239.0f) : 0.0f;
-            if (lin > 1.0f) lin = 1.0f;
-            int out = (int)(255.0f * powf(lin, 1.0f / 2.2f) + 0.5f);
-            luts[c][v] = (uint8_t)(out < 0 ? 0 : (out > 255 ? 255 : out));
+        const float sc = gains[c];
+        uint8_t *lut = luts[c];
+        for (int v = 0; v <= 16; ++v) lut[v] = 0;
+        for (int v = 17; v < 256; ++v) {
+            int idx = (int)((float)(v - 16) * sc + 0.5f);
+            lut[v] = gamma[idx > 1024 ? 1024 : idx];
         }
     }
     const uint8_t *lutR = _lutR, *lutG = _lutG, *lutB = _lutB;
     const BOOL fullRange = (_activeFormatIndex == 0);
-    for (unsigned y = 0; y < kHeight; ++y) {
-        const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
-        const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
-        uint8_t *yr = yp + y * ys, *uvr = uvp + (y / 2) * uvs;
-        for (unsigned x = 0; x < kWidth; ++x) {
-            const unsigned sx = sxs[x];
-            const int g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
-            const int r = lutR[HC_PX(l0, sx + 1)];
-            const int b = lutB[HC_PX(l1, sx)];
-            if (fullRange) {
-                yr[x] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
-                if (!(y & 1) && !(x & 1)) {
-                    int cb = 128 + ((-43 * r - 85 * g + 128 * b + 128) >> 8);
-                    int cr = 128 + ((128 * r - 107 * g - 21 * b + 128) >> 8);
+    if (fullRange) {
+        for (unsigned y = 0; y < kHeight; ++y) {
+            const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
+            const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
+            uint8_t *yr = yp + y * ys;
+            if (!(y & 1)) {
+                uint8_t *uvr = uvp + (y >> 1) * uvs;
+                for (unsigned x = 0; x < kWidth; x += 2) {
+                    const unsigned sx0 = sxs[x], sx1 = sxs[x + 1];
+                    const int g0 = lutG[(HC_PX(l0, sx0) + HC_PX(l1, sx0 + 1)) >> 1];
+                    const int r0 = lutR[HC_PX(l0, sx0 + 1)];
+                    const int b0 = lutB[HC_PX(l1, sx0)];
+                    yr[x] = (uint8_t)((77 * r0 + 150 * g0 + 29 * b0 + 128) >> 8);
+                    int cb = 128 + ((-43 * r0 - 85 * g0 + 128 * b0 + 128) >> 8);
+                    int cr = 128 + ((128 * r0 - 107 * g0 - 21 * b0 + 128) >> 8);
                     uvr[x] = (uint8_t)(cb < 0 ? 0 : (cb > 255 ? 255 : cb));
                     uvr[x + 1] = (uint8_t)(cr < 0 ? 0 : (cr > 255 ? 255 : cr));
+                    const int g1 = lutG[(HC_PX(l0, sx1) + HC_PX(l1, sx1 + 1)) >> 1];
+                    const int r1 = lutR[HC_PX(l0, sx1 + 1)];
+                    const int b1 = lutB[HC_PX(l1, sx1)];
+                    yr[x + 1] = (uint8_t)((77 * r1 + 150 * g1 + 29 * b1 + 128) >> 8);
                 }
             } else {
+                for (unsigned x = 0; x < kWidth; ++x) {
+                    const unsigned sx = sxs[x];
+                    const int g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
+                    const int r = lutR[HC_PX(l0, sx + 1)];
+                    const int b = lutB[HC_PX(l1, sx)];
+                    yr[x] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
+                }
+            }
+        }
+    } else {
+        for (unsigned y = 0; y < kHeight; ++y) {
+            const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
+            const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
+            uint8_t *yr = yp + y * ys, *uvr = uvp + (y >> 1) * uvs;
+            for (unsigned x = 0; x < kWidth; ++x) {
+                const unsigned sx = sxs[x];
+                const int g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
+                const int r = lutR[HC_PX(l0, sx + 1)];
+                const int b = lutB[HC_PX(l1, sx)];
                 yr[x] = (uint8_t)(16 + ((66 * r + 129 * g + 25 * b + 128) >> 8));
                 if (!(y & 1) && !(x & 1)) {
                     uvr[x] = (uint8_t)(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));
@@ -275,18 +322,27 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         }
     }
     #undef HC_PX
-    uint64_t rawSum = 0, ySum = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint64_t stAfter[6] = {}; uint32_t na = 6;
+    const bool overrun = (IOConnectCallScalarMethod(_connect, 1, NULL, 0, stAfter, &na) == KERN_SUCCESS && stAfter[0] >= seq0 + 2);
+    const double ms = (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6;
+    uint64_t rawSum = 0;
     if (_camera % 30 == 0) {
         for (unsigned i = 0; i < 64; ++i) {
             rawSum += raw[(top + (i * rows / 64)) * _rawPitch + left + i * 32];
-            ySum += yp[(i * kHeight / 64) * ys + i * 16];
         }
     }
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    if (_camera++ % 30 == 0) logf_("camera frame %llu (seq %llu, buf %llu, rawSum %llu, ySum %llu, gain %.2f)",
-                                   (unsigned long long)_camera, (unsigned long long)st[0], (unsigned long long)st[1],
-                                   (unsigned long long)rawSum, (unsigned long long)ySum, _gain);
-    return YES;
+    if (overrun) {
+        ++_overruns;
+        logf_("camera frame overrun #%llu (seq %llu->%llu, %.1f ms)", (unsigned long long)_overruns,
+              (unsigned long long)seq0, (unsigned long long)stAfter[0], ms);
+        return -1;
+    }
+    if (_camera++ % 30 == 0) logf_("camera frame %llu (seq %llu, buf %llu, rawSum %llu, gain %.2f, %.1f ms, ovr %llu)",
+                                   (unsigned long long)_camera, (unsigned long long)seq0, (unsigned long long)st[1],
+                                   (unsigned long long)rawSum, _gain, ms, (unsigned long long)_overruns);
+    return 1;
 }
 - (void)emit {
     const NSUInteger idx = _activeFormatIndex < 2 ? _activeFormatIndex : 0;
@@ -295,7 +351,9 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         if (_frame % 30 == 0) logf_("no pixel buffer");
         ++_frame; return;
     }
-    if (![self fillFromCamera:buffer]) [self fill:buffer];
+    int rc = [self fillFromCamera:buffer];
+    if (rc < 0) { CVPixelBufferRelease(buffer); return; }
+    if (rc == 0) [self fill:buffer];
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     CMSampleTimingInfo timing = {CMTimeMake(1, kFps), CMTimeMake((int64_t)now, 1000000000), kCMTimeInvalid};
     CMSampleBufferRef sample = NULL;
@@ -310,16 +368,28 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 }
 - (BOOL)startStreamAndReturnError:(NSError **)outError {
     logf_("start stream");
+    _streaming = YES;
     dispatch_sync(_queue, ^{ [self openCamera]; });
-    _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
-    dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / kFps, NSEC_PER_MSEC);
     __weak HCStreamSource *weakSelf = self;
-    dispatch_source_set_event_handler(_timer, ^{ [weakSelf emit]; });
-    dispatch_resume(_timer);
+    if (_connect) {
+        dispatch_async(_queue, ^{
+            while (1) {
+                HCStreamSource *strong = weakSelf;
+                if (!strong || !strong->_streaming) break;
+                @autoreleasepool { [strong emit]; }
+            }
+        });
+    } else {
+        _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
+        dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / kFps, NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(_timer, ^{ [weakSelf emit]; });
+        dispatch_resume(_timer);
+    }
     return YES;
 }
 - (BOOL)stopStreamAndReturnError:(NSError **)outError {
     logf_("stop stream after %llu frames", (unsigned long long)_frame);
+    _streaming = NO;
     if (_timer) { dispatch_source_cancel(_timer); _timer = nil; }
     dispatch_sync(_queue, ^{ [self closeCamera]; });
     return YES;
