@@ -162,7 +162,7 @@ __attribute__((section("__DATA,__data"))) Camera kCameras[4] = {
     {"tele", 113, 114, 103, 110, 125, 0x15054, 0x1506c, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoe1", 1104, false}, 1, 0x2d, false},
 };
 volatile int32_t gOnly = -1;   // a console request for one cell
-volatile unsigned gStreamVariant;   // "camera stream N": 1 scales the S5KJN1 PLL multipliers for 19.2 MHz; 2 runs MCLK at 24 MHz
+volatile unsigned gStreamVariant, gCaptureSettle;   // "camera stream N"; optional settle for "camera capture CELL SETTLE"
 
 // camcc PLL2 (Rivian EVO at camcc + 0x2000; camcc-sm8650.c cam_cc_pll2_config, clk-alpha-pll.c clk_rivian_evo_pll_configure and
 // alpha_pll_lucid_5lpe_enable): L 50 from the 19.2 MHz crystal, 960 MHz. The MCLK RCGs take its even output as source 3; 24 MHz is
@@ -439,13 +439,15 @@ void csiphyUp(bool cphy, unsigned settle) {
             gCsiphy1.va[(b + 0x54) / 4] = 0x00u; gCsiphy1.va[(b + 0x40) / 4] = 0x00u;
             gCsiphy1.va[(b + 0x60) / 4] = 0xa8u; gCsiphy1.va[(b + 0x84) / 4] = 0x00u;
             gCsiphy1.va[(b + 0x90) / 4] = 0x02u;
-            // 2.5 Gsps AFE & settle settings (datarate_220_2p5Gsps)
+            // Datarate-matched AFE & settle settings (cam_csiphy_2_2_0_hwreg.h datarate_220_*)
+            const uint32_t cdr  = settle >= 54 ? 0x58u : (settle >= 44 ? 0x45u : (settle >= 38 ? 0x2eu : (settle >= 33 ? 0x20u : (settle >= 31 ? 0x17u : 0x10u))));
+            const uint32_t r214 = settle >= 41 ? 0x09u : 0x00u;
             gCsiphy1.va[(b + 0x68) / 4] = 0xf1u; gCsiphy1.va[(b + 0x94) / 4] = 0x01u;
-            gCsiphy1.va[(b + 0x78) / 4] = 0x20u; gCsiphy1.va[(b + 0x88) / 4] = 0x20u;
+            gCsiphy1.va[(b + 0x78) / 4] = cdr;   gCsiphy1.va[(b + 0x88) / 4] = 0x20u;
             gCsiphy1.va[(b + 0x6c) / 4] = 0x05u; gCsiphy1.va[(b + 0x8c) / 4] = 0x37u;
             gCsiphy1.va[(b + 0x70) / 4] = 0x00u; gCsiphy1.va[(b + 0x74) / 4] = 0x03u;
             gCsiphy1.va[(b + 0x0c) / 4] = settle & 0xffu; gCsiphy1.va[(b + 0x08) / 4] = (settle >> 8) & 0xffu;
-            gCsiphy1.va[(b + 0x10) / 4] = 0x00u; gCsiphy1.va[(b + 0x14) / 4] = 0x00u;
+            gCsiphy1.va[(b + 0x10) / 4] = 0x00u; gCsiphy1.va[(b + 0x14) / 4] = r214;
             dsb();
         }
         IODelay(10);
@@ -569,7 +571,7 @@ void captureTele(Rpmh &rpmh) {
         kCameras[(gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell].i2cAddr,
         kCameras[(gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell].defaultCphy,
         ((gOnly >= 0 && gOnly < 4) ? (unsigned)gOnly : kTeleCell) >= 2,   // 24 MHz for S5KJN1, 19.2 MHz for OV
-        29,
+        gCaptureSettle ? gCaptureSettle : 29u,
     };
     const unsigned cell = cfg.cell < 4 ? cfg.cell : kTeleCell;
     const unsigned phy = kCameras[cell].phy;
@@ -816,6 +818,7 @@ extern "C" int houji_camera_stream_start_cfg(IOBufferMemoryDescriptor *buffers[2
     gActiveCfg.cphy = (flags & 1u) != 0;
     gActiveCfg.mclk24 = (flags & 2u) != 0;
     gActiveCfg.settle = settle ? settle : kSettleCount;
+    gStreamSeq = 0; gStreamLatest = 0;
     gStreamMd[0] = buffers[0]; gStreamMd[1] = buffers[1];
     gStreamRun = true;
     gStreamRequest = false; gCaptureRequest = true;
@@ -850,6 +853,11 @@ extern "C" void houji_camera_command(const char *what) {
     gStreamVariant = (stream && what[6] == ' ' && what[7] >= '0' && what[7] <= '9') ? (unsigned)(what[7] - '0') : 0;
     const unsigned off = capture ? 7 : 5;
     gOnly = (!stream && what[off] == ' ' && what[off + 1] >= '0' && what[off + 1] <= '3') ? what[off + 1] - '0' : -1;
+    unsigned csVal = 0;
+    if (capture && gOnly >= 0 && what[off + 2] == ' ') {
+        for (const char *p = what + off + 3; *p >= '0' && *p <= '9'; ++p) csVal = csVal * 10u + (unsigned)(*p - '0');
+    }
+    gCaptureSettle = csVal;
     if (!native_camera_stats[0]) native_camera_stats[0] = 7;
     thread_t t = nullptr;
     if (kernel_thread_start(cameraThread, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);

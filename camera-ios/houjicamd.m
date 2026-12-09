@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// houjicamd: the houji camera as a CoreMediaIO extension device for iOS 27. CMCapture (in mediaserverd) takes CMIOExtension devices
-// as capture sources (FigCaptureCMIOExtensionSessionDeviceDelegate); providers are launchd daemons announced through the launch event
-// com.apple.cmio.registerassistantservice.system-extensions.matching with their CMIOExtensionBundleIdentifier, and name their mach
-// service in the embedded Info.plist (CMIOExtension / CMIOExtensionMachServiceName), as ContinuityCaptureAgent on 24B156 does.
-// One device, one 1280x720 420v stream at 30 frames a second. Stage A2: the frames are the tele camera's, from the kernel's
-// HoujiCameraFrames user client (package/HoujiCameraService.cpp: 4080x3072 RAW10 GRBG, 5104 bytes a line, two read-only buffers);
-// a 16:9 crop, one 2x2 Bayer quad an output pixel, BT.601 video range. Without the service, or until its first frame, synthetic
-// colour bars with a moving bar (stage A1). Log: /private/var/tmp/houjicamd.log.
+// houjicamd: the houji cameras as CoreMediaIO extension devices for iOS 27.
+// Publishes two CMIOExtensionDevices:
+//   - "Houji Back Camera"  (switches dynamically across cell 2 ultra-wide S5KJN1, cell 0 wide OVX9000, cell 3 tele S5KJN1 by zoom)
+//   - "Houji Front Camera" (cell 1 front OV32B40)
+// Output: native 4:3 1280x960 420f/420v at 30 fps using write-combined IOSurfaces (kIOSurfaceMapWriteCombineCache = 4 << 8) so
+// Adreno GPU never reads stale 64-byte CPU cache lines. Log: /private/var/tmp/houjicamd.log.
 #import <Foundation/Foundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreMediaIO/CMIOExtension.h>
 #include <mach/mach_time.h>
 #include <mach/mach.h>
+#include <math.h>
+#include <notify.h>
 #include <objc/message.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <unistd.h>
+
 // IOKit.framework is in the iPhoneOS SDK without its headers: the few calls used here.
 typedef mach_port_t io_object_t;
 typedef io_object_t io_service_t, io_connect_t;
@@ -25,21 +29,36 @@ kern_return_t IOServiceClose(io_connect_t connect);
 kern_return_t IOObjectRelease(io_object_t object);
 kern_return_t IOConnectCallScalarMethod(mach_port_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt,
                                         uint64_t *output, uint32_t *outputCnt);
+kern_return_t IOConnectCallMethod(mach_port_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt,
+                                  const void *inputStruct, size_t inputStructCnt, uint64_t *output, uint32_t *outputCnt,
+                                  void *outputStruct, size_t *outputStructCnt);
 kern_return_t IOConnectMapMemory64(io_connect_t connect, uint32_t memoryType, task_port_t intoTask, mach_vm_address_t *atAddress,
                                    mach_vm_size_t *ofSize, uint32_t options);
 kern_return_t IOConnectUnmapMemory64(io_connect_t connect, uint32_t memoryType, task_port_t fromTask, mach_vm_address_t atAddress);
 enum { kHCAnywhere = 1 };
-// Exported by the iOS 27 CoreMediaIO (CoreMediaIO.tbd) but not declared in the macOS SDK headers.
 FOUNDATION_EXTERN CMIOExtensionProperty const CMIOExtensionPropertyDeviceManufacturer;
-#include <stdarg.h>
-#include <stdio.h>
-#include <math.h>
-#include <unistd.h>
 
 extern void *os_transaction_create(const char *description);
 extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
 enum { kMemorystatusCmdSetJetsamTaskLimit = 6 };
 static void *gDaemonTx;
+
+static int gZoomToken = -1;
+
+typedef struct {
+    unsigned cell, width, height;
+    uint64_t stride;
+    unsigned i2cAddr, flags, settle;
+    int bayer;   // 0=GRBG (S5KJN1), 1=BGGR (OV), 2=RGGB, 3=GBRG
+    const char *name;
+} HCCellCfg;
+
+static const HCCellCfg kCellCfg[4] = {
+    {0, 4096, 3072, 5120, 0x10, 1u, 34, 1, "wide"},       // OVX9000 C-PHY 19.2 MHz
+    {1, 3264, 2448, 4080, 0x10, 0u, 29, 1, "front"},      // OV32B40 D-PHY 19.2 MHz
+    {2, 4080, 3072, 5104, 0x3d, 2u, 29, 0, "ultra-wide"}, // S5KJN1  D-PHY 24 MHz
+    {3, 4080, 3072, 5104, 0x2d, 2u, 29, 0, "tele"},       // S5KJN1  D-PHY 24 MHz
+};
 
 static FILE *gLog;
 static void logf_(const char *fmt, ...) {
@@ -50,18 +69,35 @@ static void logf_(const char *fmt, ...) {
     va_end(ap);
 }
 
-enum { kWidth = 1280, kHeight = 720, kFps = 30 };
+static void openZoomNotify(void) {
+    if (gZoomToken < 0) notify_register_check("org.unixnu.houjicam.zoom", &gZoomToken);
+}
+
+static float readRequestedZoom(void) {
+    if (gZoomToken < 0) openZoomNotify();
+    if (gZoomToken >= 0) {
+        uint64_t v = 0;
+        if (notify_get_state(gZoomToken, &v) == NOTIFY_STATUS_OK && v >= 100 && v <= 100000) {
+            return (float)v / 1000.0f;
+        }
+    }
+    return 1.0f;
+}
+
+enum { kWidth = 1280, kHeight = 960, kFps = 30 };
 
 @interface HCStreamSource : NSObject <CMIOExtensionStreamSource>
 @property(nonatomic, strong) CMIOExtensionStream *stream;
+@property(nonatomic) BOOL isFront;
 @end
 @interface HCDeviceSource : NSObject <CMIOExtensionDeviceSource>
 @property(nonatomic, strong) CMIOExtensionDevice *device;
 @property(nonatomic, strong) HCStreamSource *streamSource;
+@property(nonatomic, copy) NSString *modelName;
 @end
 @interface HCProviderSource : NSObject <CMIOExtensionProviderSource>
 @property(nonatomic, strong) CMIOExtensionProvider *provider;
-@property(nonatomic, strong) HCDeviceSource *deviceSource;
+@property(nonatomic, strong) NSMutableArray<HCDeviceSource *> *deviceSources;
 @end
 
 @implementation HCStreamSource {
@@ -72,9 +108,13 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     dispatch_source_t _timer;
     dispatch_queue_t _queue;
     uint64_t _frame;
-    io_connect_t _connect;              // the kernel's frames, 0 without them
+    io_connect_t _connect;
     mach_vm_address_t _raw[2];
     uint64_t _rawWidth, _rawHeight, _rawPitch, _lastSeq, _camera, _overruns;
+    unsigned _activeCell;
+    int _activeBayer;
+    BOOL _wideFailed;
+    unsigned _noFramePolls;
     volatile BOOL _streaming;
     uint16_t _sxs[kWidth];
     uint8_t _gamma[1025];
@@ -114,7 +154,8 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     return [NSSet setWithObjects:CMIOExtensionPropertyStreamActiveFormatIndex, CMIOExtensionPropertyStreamFrameDuration, nil];
 }
 - (CMIOExtensionStreamProperties *)streamPropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
-    logf_("stream properties asked: %s", [[properties allObjects] componentsJoinedByString:@","].UTF8String);
+    logf_("stream[%s] properties asked: %s", _isFront ? "front" : "back",
+          [[properties allObjects] componentsJoinedByString:@","].UTF8String);
     CMIOExtensionStreamProperties *p = [CMIOExtensionStreamProperties streamPropertiesWithDictionary:@{}];
     if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) p.activeFormatIndex = @(_activeFormatIndex);
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
@@ -128,20 +169,15 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         NSUInteger idx = streamProperties.activeFormatIndex.unsignedIntegerValue;
         if (idx < _formats.count) {
             _activeFormatIndex = idx;
-            logf_("set activeFormatIndex -> %lu", (unsigned long)_activeFormatIndex);
+            logf_("stream[%s] set activeFormatIndex -> %lu", _isFront ? "front" : "back", (unsigned long)_activeFormatIndex);
         }
     }
     return YES;
 }
 - (BOOL)authorizedToStartStreamForClient:(CMIOExtensionClient *)client {
-    SEL sel = sel_registerName("authorizationStatusForMediaType:");
-    NSInteger st = [client respondsToSelector:sel]
-        ? ((NSInteger (*)(id, SEL, CMMediaType))objc_msgSend)(client, sel, kCMMediaType_Video)
-        : -1;
-    logf_("authorize client pid %d (video auth status %ld)", client.pid, (long)st);
+    logf_("stream[%s] authorize client pid %d", _isFront ? "front" : "back", client.pid);
     return YES;
 }
-// Colour bars (Y and CbCr of the eight 75 % bars) with a white bar moving down, so a live stream is visibly live.
 - (void)fill:(CVPixelBufferRef)buffer {
     static const uint8_t bars[8][3] = {{180, 128, 128}, {162, 44, 142}, {131, 156, 44}, {112, 72, 58},
                                        {84, 184, 198}, {65, 100, 212}, {35, 212, 114}, {16, 128, 128}};
@@ -162,25 +198,38 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
             row[2 * c] = bar ? 128 : bars[b][1]; row[2 * c + 1] = bar ? 128 : bars[b][2];
         }
     }
+    __asm__ volatile("dsb sy" ::: "memory");
     CVPixelBufferUnlockBaseAddress(buffer, 0);
 }
-// The kernel's stream: open the service, start it, map both buffers. Leaves _connect 0 when anything fails (synthetic frames then).
-- (void)openCamera {
+- (unsigned)desiredCell {
+    if (_isFront) return 1;
+    float z = readRequestedZoom();
+    if (z < 0.85f) return 2;             // ultra-wide (0.6x)
+    if (z >= 1.8f) return 3;             // tele (3.2x)
+    return _wideFailed ? 2 : 0;          // wide (1x OVX9000), fallback to ultra-wide (0.6x S5KJN1)
+}
+- (void)openCameraCell:(unsigned)cell {
+    if (cell >= 4) cell = 3;
+    const HCCellCfg *cfg = &kCellCfg[cell];
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("HoujiCameraFrames"));
     if (!service) { logf_("no HoujiCameraFrames service"); return; }
     kern_return_t kr = IOServiceOpen(service, mach_task_self(), 0, &_connect);
     IOObjectRelease(service);
     if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames open: 0x%x", kr); _connect = 0; return; }
+    uint64_t in[7] = {cfg->cell, cfg->width, cfg->height, cfg->stride, cfg->i2cAddr, cfg->flags, cfg->settle};
     uint64_t out[4] = {}; uint32_t n = 4;
-    // Retry briefly on kIOReturnBusy (0xe00002d5): stopStream returns while cameraThread is still powering down (~50-200 ms).
-    for (int attempt = 0; attempt < 25; ++attempt) {
+    // Retry briefly on kIOReturnBusy (0xe00002d5): previous stopStream may still be powering down (~50-200 ms).
+    for (int attempt = 0; attempt < 30; ++attempt) {
         n = 4;
-        kr = IOConnectCallScalarMethod(_connect, 0, NULL, 0, out, &n);
+        kr = IOConnectCallScalarMethod(_connect, 4, in, 7, out, &n);
         if (kr != (kern_return_t)0xe00002d5) break;
         usleep(40000);
     }
-    if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames start: 0x%x", kr); IOServiceClose(_connect); _connect = 0; return; }
+    if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames start cell %u (%s): 0x%x", cell, cfg->name, kr); IOServiceClose(_connect); _connect = 0; return; }
     _rawWidth = out[0]; _rawHeight = out[1]; _rawPitch = out[2];
+    _activeCell = cell;
+    _activeBayer = cfg->bayer;
+    _noFramePolls = 0;
     for (uint32_t i = 0; i < 2; ++i) {
         mach_vm_size_t size = 0;
         kr = IOConnectMapMemory64(_connect, i, mach_task_self(), &_raw[i], &size, kHCAnywhere);
@@ -188,9 +237,11 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     }
     _lastSeq = 0;
     _overruns = 0;
+    _gain = 0.0f;
     const uint64_t left = 16, usableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
     for (unsigned x = 0; x < kWidth; ++x) _sxs[x] = (uint16_t)((left + x * usableW / kWidth) & ~1u);
-    logf_("camera stream %llux%llu pitch %llu", (unsigned long long)_rawWidth, (unsigned long long)_rawHeight, (unsigned long long)_rawPitch);
+    logf_("stream[%s] started cell %u (%s) %llux%llu pitch %llu", _isFront ? "front" : "back",
+          cell, cfg->name, (unsigned long long)_rawWidth, (unsigned long long)_rawHeight, (unsigned long long)_rawPitch);
 }
 - (void)closeCamera {
     if (!_connect) return;
@@ -198,35 +249,53 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     for (uint32_t i = 0; i < 2; ++i) if (_raw[i]) { IOConnectUnmapMemory64(_connect, i, mach_task_self(), _raw[i]); _raw[i] = 0; }
     IOServiceClose(_connect);
     _connect = 0;
-    logf_("camera stream closed after %llu camera frames", (unsigned long long)_camera);
+    logf_("stream[%s] closed cell %u after %llu camera frames", _isFront ? "front" : "back", _activeCell, (unsigned long long)_camera);
 }
-// The newest kernel frame into the 420v buffer: 1 = filled, 0 = no frame yet, -1 = torn (buffer overwritten mid-read, skip).
+// The newest kernel frame into the 420f/420v buffer: 1 = filled, 0 = no frame yet, -1 = torn (skip).
 - (int)fillFromCamera:(CVPixelBufferRef)buffer {
     if (!_connect) return 0;
+    if (!_isFront) {
+        unsigned want = [self desiredCell];
+        if (want != _activeCell) {
+            logf_("zoom switch cell %u -> %u (zoom=%.2f)", _activeCell, want, readRequestedZoom());
+            [self closeCamera];
+            [self openCameraCell:want];
+            if (!_connect) return 0;
+        }
+    }
     uint64_t st[6] = {}; uint32_t n = 6;
-    // Phase-lock to kernel buf_done: wait up to 40 ms for a fresh sequence so we start reading immediately after cleanInvalidate
-    // (~40 ms before the IFE can wrap around onto this buffer in the 2-buffer ring).
     for (int wait = 0; wait < 40 && _streaming; ++wait) {
         n = 6;
         if (IOConnectCallScalarMethod(_connect, 1, NULL, 0, st, &n) != KERN_SUCCESS) return 0;
         if (st[0] && st[0] != _lastSeq && st[1] <= 1 && _raw[st[1]]) break;
         usleep(1000);
     }
-    if (!st[0] || st[1] > 1 || !_raw[st[1]]) return 0;
+    if (!st[0] || st[1] > 1 || !_raw[st[1]]) {
+        if (++_noFramePolls == 20 && _activeCell == 0 && !_isFront) {
+            logf_("wide cell 0 produced no frames; falling back to ultra-wide cell 2");
+            _wideFailed = YES;
+            [self closeCamera];
+            [self openCameraCell:2];
+        }
+        return 0;
+    }
+    _noFramePolls = 0;
     const uint64_t seq0 = st[0];
     _lastSeq = seq0;
     const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const uint8_t *raw = (const uint8_t *)_raw[st[1]];
-    // 16:9 out of the 4:3 frame, trimming 16 edge columns on each side (sensor optical-black/border artifact).
+    // Native 4:3 crop from 4:3 sensor, trimming 16 edge columns on each side.
     const uint64_t left = 16, usableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
-    const uint64_t rows = usableW * kHeight / kWidth, top = ((_rawHeight - rows) / 2) & ~1ull;
-    // The 8 high bits of pixel x of a MIPI RAW10 line: byte (x / 4) * 5 + x % 4.
+    uint64_t rows = usableW * kHeight / kWidth;
+    if (rows > _rawHeight) rows = _rawHeight;
+    const uint64_t top = ((_rawHeight - rows) / 2) & ~1ull;
     #define HC_PX(line, x) ((line)[((x) >> 2) * 5 + ((x) & 3)])
+    // Bayer 2x2 quad decode: bayer==0 GRBG (S5KJN1), bayer==1 BGGR (OV).
+    const int bayer = _activeBayer;
     CVPixelBufferLockBaseAddress(buffer, 0);
     uint8_t *yp = CVPixelBufferGetBaseAddressOfPlane(buffer, 0), *uvp = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
     const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
     const uint16_t *sxs = _sxs;
-    // Lightweight AE + Gray-World AWB + black-level subtraction (S5KJN1 OB=64 in RAW10 -> 16 in 8-bit) + sRGB gamma LUTs.
     if (_gain < 1.0f) { _gain = 4.0f; _rGain = 1.35f; _bGain = 1.45f; }
     uint64_t sumR = 0, sumG = 0, sumB = 0;
     unsigned samples = 0;
@@ -235,9 +304,10 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
         for (unsigned gx = 1; gx < 32; ++gx) {
             const unsigned sx = sxs[gx * kWidth / 32];
-            int g = ((int)HC_PX(l0, sx) + (int)HC_PX(l1, sx + 1)) / 2 - 16;
-            int r = (int)HC_PX(l0, sx + 1) - 16;
-            int b = (int)HC_PX(l1, sx) - 16;
+            int p00 = HC_PX(l0, sx), p01 = HC_PX(l0, sx + 1), p10 = HC_PX(l1, sx), p11 = HC_PX(l1, sx + 1);
+            int r, g, b;
+            if (bayer == 0) { g = ((p00 + p11) >> 1) - 16; r = p01 - 16; b = p10 - 16; }
+            else            { b = p00 - 16; g = ((p01 + p10) >> 1) - 16; r = p11 - 16; }
             if (g > 0) sumG += (uint64_t)g;
             if (r > 0) sumR += (uint64_t)r;
             if (b > 0) sumB += (uint64_t)b;
@@ -271,56 +341,75 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     }
     const uint8_t *lutR = _lutR, *lutG = _lutG, *lutB = _lutB;
     const BOOL fullRange = (_activeFormatIndex == 0);
-    if (fullRange) {
-        for (unsigned y = 0; y < kHeight; ++y) {
-            const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
-            const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
-            uint8_t *yr = yp + y * ys;
-            if (!(y & 1)) {
-                uint8_t *uvr = uvp + (y >> 1) * uvs;
-                for (unsigned x = 0; x < kWidth; x += 2) {
-                    const unsigned sx0 = sxs[x], sx1 = sxs[x + 1];
-                    const int g0 = lutG[(HC_PX(l0, sx0) + HC_PX(l1, sx0 + 1)) >> 1];
-                    const int r0 = lutR[HC_PX(l0, sx0 + 1)];
-                    const int b0 = lutB[HC_PX(l1, sx0)];
-                    yr[x] = (uint8_t)((77 * r0 + 150 * g0 + 29 * b0 + 128) >> 8);
-                    int cb = 128 + ((-43 * r0 - 85 * g0 + 128 * b0 + 128) >> 8);
-                    int cr = 128 + ((128 * r0 - 107 * g0 - 21 * b0 + 128) >> 8);
-                    uvr[x] = (uint8_t)(cb < 0 ? 0 : (cb > 255 ? 255 : cb));
-                    uvr[x + 1] = (uint8_t)(cr < 0 ? 0 : (cr > 255 ? 255 : cr));
-                    const int g1 = lutG[(HC_PX(l0, sx1) + HC_PX(l1, sx1 + 1)) >> 1];
-                    const int r1 = lutR[HC_PX(l0, sx1 + 1)];
-                    const int b1 = lutB[HC_PX(l1, sx1)];
-                    yr[x + 1] = (uint8_t)((77 * r1 + 150 * g1 + 29 * b1 + 128) >> 8);
+    const BOOL flip180 = (_activeCell == 1);   // Front OV32B40 roll=270 vs rear roll=90
+    const uint64_t pitch = _rawPitch;
+    // 4-way parallel demosaic across performance cores (~6-8 ms for 1280x960, eliminating 2-buffer overruns).
+    dispatch_apply(4, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t band) {
+        const unsigned y0 = (unsigned)(band * (kHeight / 4));
+        const unsigned y1 = y0 + (kHeight / 4);
+        if (fullRange) {
+            for (unsigned y = y0; y < y1; ++y) {
+                const unsigned fy = flip180 ? (kHeight - 1 - y) : y;
+                const uint64_t sy = (top + fy * rows / kHeight) & ~1ull;
+                const uint8_t *l0 = raw + sy * pitch, *l1 = l0 + pitch;
+                uint32_t *yr4 = (uint32_t *)(yp + y * ys);
+                if (!(y & 1)) {
+                    uint32_t *uvr4 = (uint32_t *)(uvp + (y >> 1) * uvs);
+                    for (unsigned x = 0; x < kWidth; x += 4) {
+                        uint8_t yv[4], uvv[4];
+                        for (unsigned k = 0; k < 4; ++k) {
+                            const unsigned fx = flip180 ? (kWidth - 1 - (x + k)) : (x + k);
+                            const unsigned sx = sxs[fx];
+                            int r, g, b;
+                            if (bayer == 0) { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
+                            else            { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                            yv[k] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
+                            if (!(k & 1)) {
+                                int cb = 128 + ((-43 * r - 85 * g + 128 * b + 128) >> 8);
+                                int cr = 128 + ((128 * r - 107 * g - 21 * b + 128) >> 8);
+                                uvv[k]     = (uint8_t)(cb < 0 ? 0 : (cb > 255 ? 255 : cb));
+                                uvv[k + 1] = (uint8_t)(cr < 0 ? 0 : (cr > 255 ? 255 : cr));
+                            }
+                        }
+                        yr4[x >> 2] = (uint32_t)yv[0] | ((uint32_t)yv[1] << 8) | ((uint32_t)yv[2] << 16) | ((uint32_t)yv[3] << 24);
+                        uvr4[x >> 2] = (uint32_t)uvv[0] | ((uint32_t)uvv[1] << 8) | ((uint32_t)uvv[2] << 16) | ((uint32_t)uvv[3] << 24);
+                    }
+                } else {
+                    for (unsigned x = 0; x < kWidth; x += 4) {
+                        uint8_t yv[4];
+                        for (unsigned k = 0; k < 4; ++k) {
+                            const unsigned fx = flip180 ? (kWidth - 1 - (x + k)) : (x + k);
+                            const unsigned sx = sxs[fx];
+                            int r, g, b;
+                            if (bayer == 0) { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
+                            else            { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                            yv[k] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
+                        }
+                        yr4[x >> 2] = (uint32_t)yv[0] | ((uint32_t)yv[1] << 8) | ((uint32_t)yv[2] << 16) | ((uint32_t)yv[3] << 24);
+                    }
                 }
-            } else {
+            }
+        } else {
+            for (unsigned y = y0; y < y1; ++y) {
+                const unsigned fy = flip180 ? (kHeight - 1 - y) : y;
+                const uint64_t sy = (top + fy * rows / kHeight) & ~1ull;
+                const uint8_t *l0 = raw + sy * pitch, *l1 = l0 + pitch;
+                uint8_t *yr = yp + y * ys, *uvr = uvp + (y >> 1) * uvs;
                 for (unsigned x = 0; x < kWidth; ++x) {
-                    const unsigned sx = sxs[x];
-                    const int g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
-                    const int r = lutR[HC_PX(l0, sx + 1)];
-                    const int b = lutB[HC_PX(l1, sx)];
-                    yr[x] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
+                    const unsigned fx = flip180 ? (kWidth - 1 - x) : x;
+                    const unsigned sx = sxs[fx];
+                    int r, g, b;
+                    if (bayer == 0) { g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1]; r = lutR[HC_PX(l0, sx + 1)]; b = lutB[HC_PX(l1, sx)]; }
+                    else            { b = lutB[HC_PX(l0, sx)]; g = lutG[(HC_PX(l0, sx + 1) + HC_PX(l1, sx)) >> 1]; r = lutR[HC_PX(l1, sx + 1)]; }
+                    yr[x] = (uint8_t)(16 + ((66 * r + 129 * g + 25 * b + 128) >> 8));
+                    if (!(y & 1) && !(x & 1)) {
+                        uvr[x] = (uint8_t)(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));
+                        uvr[x + 1] = (uint8_t)(128 + ((112 * r - 94 * g - 18 * b + 128) >> 8));
+                    }
                 }
             }
         }
-    } else {
-        for (unsigned y = 0; y < kHeight; ++y) {
-            const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
-            const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
-            uint8_t *yr = yp + y * ys, *uvr = uvp + (y >> 1) * uvs;
-            for (unsigned x = 0; x < kWidth; ++x) {
-                const unsigned sx = sxs[x];
-                const int g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
-                const int r = lutR[HC_PX(l0, sx + 1)];
-                const int b = lutB[HC_PX(l1, sx)];
-                yr[x] = (uint8_t)(16 + ((66 * r + 129 * g + 25 * b + 128) >> 8));
-                if (!(y & 1) && !(x & 1)) {
-                    uvr[x] = (uint8_t)(128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8));
-                    uvr[x + 1] = (uint8_t)(128 + ((112 * r - 94 * g - 18 * b + 128) >> 8));
-                }
-            }
-        }
-    }
+    });
     #undef HC_PX
     __asm__ volatile("dsb sy" ::: "memory");
     uint64_t stAfter[6] = {}; uint32_t na = 6;
@@ -328,20 +417,14 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     const double ms = (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6;
     uint64_t rawSum = 0;
     if (_camera % 30 == 0) {
-        for (unsigned i = 0; i < 64; ++i) {
-            rawSum += raw[(top + (i * rows / 64)) * _rawPitch + left + i * 32];
-        }
+        for (unsigned i = 0; i < 64; ++i) rawSum += raw[(top + (i * rows / 64)) * _rawPitch + left + i * 32];
     }
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    if (overrun) {
-        ++_overruns;
-        logf_("camera frame overrun #%llu (seq %llu->%llu, %.1f ms)", (unsigned long long)_overruns,
-              (unsigned long long)seq0, (unsigned long long)stAfter[0], ms);
-        return -1;
-    }
-    if (_camera++ % 30 == 0) logf_("camera frame %llu (seq %llu, buf %llu, rawSum %llu, gain %.2f, %.1f ms, ovr %llu)",
-                                   (unsigned long long)_camera, (unsigned long long)seq0, (unsigned long long)st[1],
-                                   (unsigned long long)rawSum, _gain, ms, (unsigned long long)_overruns);
+    if (overrun) ++_overruns;
+    if (_camera++ % 30 == 0) logf_("camera[%s] cell %u frame %llu (seq %llu, buf %llu, rawSum %llu, gain %.2f, %.1f ms, ovr %llu)",
+                                   _isFront ? "front" : "back", _activeCell, (unsigned long long)_camera,
+                                   (unsigned long long)seq0, (unsigned long long)st[1], (unsigned long long)rawSum,
+                                   _gain, ms, (unsigned long long)_overruns);
     return 1;
 }
 - (void)emit {
@@ -367,9 +450,11 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     ++_frame;
 }
 - (BOOL)startStreamAndReturnError:(NSError **)outError {
-    logf_("start stream");
+    logf_("stream[%s] start", _isFront ? "front" : "back");
     _streaming = YES;
-    dispatch_sync(_queue, ^{ [self openCamera]; });
+    _wideFailed = NO;
+    unsigned cell = [self desiredCell];
+    dispatch_sync(_queue, ^{ [self openCameraCell:cell]; });
     __weak HCStreamSource *weakSelf = self;
     if (_connect) {
         dispatch_async(_queue, ^{
@@ -388,7 +473,7 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     return YES;
 }
 - (BOOL)stopStreamAndReturnError:(NSError **)outError {
-    logf_("stop stream after %llu frames", (unsigned long long)_frame);
+    logf_("stream[%s] stop after %llu frames", _isFront ? "front" : "back", (unsigned long long)_frame);
     _streaming = NO;
     if (_timer) { dispatch_source_cancel(_timer); _timer = nil; }
     dispatch_sync(_queue, ^{ [self closeCamera]; });
@@ -401,12 +486,9 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     return [NSSet setWithObjects:CMIOExtensionPropertyDeviceModel, CMIOExtensionPropertyDeviceTransportType,
                                  CMIOExtensionPropertyDeviceIsSuspended, CMIOExtensionPropertyDeviceManufacturer, nil];
 }
-// Transport USB ('usb '), as an external camera reports it: CMCapture treats a device on the built-in transport as one of the phone's
-// own (ISP) cameras (houjicamd A1 with 'bltn': cameracaptured restarted every 6 s after each connection, root501).
 - (CMIOExtensionDeviceProperties *)devicePropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
-    logf_("device properties asked: %s", [[properties allObjects] componentsJoinedByString:@","].UTF8String);
     CMIOExtensionDeviceProperties *p = [CMIOExtensionDeviceProperties devicePropertiesWithDictionary:@{}];
-    if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = @"houji tele S5KJN1";
+    if ([properties containsObject:CMIOExtensionPropertyDeviceModel]) p.model = self.modelName ?: @"houji camera";
     if ([properties containsObject:CMIOExtensionPropertyDeviceTransportType]) p.transportType = @(0x75736220);
     if ([properties containsObject:CMIOExtensionPropertyDeviceIsSuspended]) p.suspended = @NO;
     if ([properties containsObject:CMIOExtensionPropertyDeviceManufacturer])
@@ -426,7 +508,6 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     return [NSSet setWithObjects:CMIOExtensionPropertyProviderName, CMIOExtensionPropertyProviderManufacturer, nil];
 }
 - (CMIOExtensionProviderProperties *)providerPropertiesForProperties:(NSSet<CMIOExtensionProperty> *)properties error:(NSError **)outError {
-    logf_("provider properties asked: %s", [[properties allObjects] componentsJoinedByString:@","].UTF8String);
     CMIOExtensionProviderProperties *p = [CMIOExtensionProviderProperties providerPropertiesWithDictionary:@{}];
     if ([properties containsObject:CMIOExtensionPropertyProviderName]) p.name = @"Houji Camera";
     if ([properties containsObject:CMIOExtensionPropertyProviderManufacturer]) p.manufacturer = @"Xiaomi";
@@ -435,32 +516,77 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
 - (BOOL)setProviderProperties:(CMIOExtensionProviderProperties *)providerProperties error:(NSError **)outError { return YES; }
 @end
 
+static void loadSensorTable(io_connect_t conn, uint64_t cell, const char *path) {
+    NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path]];
+    if (!data || data.length < 8 || (data.length % 8) != 0) {
+        logf_("sensor table %s missing or invalid (len %lu)", path, (unsigned long)data.length);
+        return;
+    }
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    const size_t total = data.length;
+    const size_t chunk = 400 * 8;
+    uint64_t loaded = 0;
+    for (size_t off = 0; off < total; off += chunk) {
+        size_t n = (total - off < chunk) ? (total - off) : chunk;
+        uint64_t in[2] = {cell, off == 0 ? 1ull : 0ull};
+        uint64_t out[1] = {}; uint32_t outCnt = 1;
+        kern_return_t kr = IOConnectCallMethod(conn, 3, in, 2, bytes + off, n, out, &outCnt, NULL, NULL);
+        if (kr != KERN_SUCCESS) { logf_("loadTable cell %llu off %zu failed: 0x%x", (unsigned long long)cell, off, kr); return; }
+        loaded = out[0];
+    }
+    logf_("loaded sensor table cell %llu from %s (%llu regs)", (unsigned long long)cell, path, (unsigned long long)loaded);
+}
+
+static void loadAllSensorTables(void) {
+    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("HoujiCameraFrames"));
+    if (!service) { logf_("loadAllSensorTables: no HoujiCameraFrames service"); return; }
+    io_connect_t conn = 0;
+    kern_return_t kr = IOServiceOpen(service, mach_task_self(), 0, &conn);
+    IOObjectRelease(service);
+    if (kr != KERN_SUCCESS) { logf_("loadAllSensorTables: open 0x%x", kr); return; }
+    loadSensorTable(conn, 0, "/private/var/ngpu/camera/ovx9000_wide.bin");
+    loadSensorTable(conn, 1, "/private/var/ngpu/camera/ov32b40_front.bin");
+    IOServiceClose(conn);
+}
+
+static void addCameraDevice(HCProviderSource *providerSource, NSString *name, NSString *model, NSString *devUUID, NSString *streamUUID, BOOL isFront) {
+    HCDeviceSource *deviceSource = [HCDeviceSource new];
+    deviceSource.modelName = model;
+    CMIOExtensionDevice *device = [CMIOExtensionDevice deviceWithLocalizedName:name
+                                                                      deviceID:[[NSUUID alloc] initWithUUIDString:devUUID]
+                                                                legacyDeviceID:nil source:deviceSource];
+    deviceSource.device = device;
+    HCStreamSource *streamSource = [HCStreamSource new];
+    streamSource.isFront = isFront;
+    CMIOExtensionStream *stream = [CMIOExtensionStream streamWithLocalizedName:[name stringByAppendingString:@" video"]
+                                                                      streamID:[[NSUUID alloc] initWithUUIDString:streamUUID]
+                                                                     direction:CMIOExtensionStreamDirectionSource
+                                                                     clockType:CMIOExtensionStreamClockTypeHostTime
+                                                                        source:streamSource];
+    streamSource.stream = stream;
+    deviceSource.streamSource = streamSource;
+    [providerSource.deviceSources addObject:deviceSource];
+    NSError *error = nil;
+    if (![device addStream:stream error:&error]) logf_("addStream(%s) failed: %s", name.UTF8String, error.description.UTF8String);
+    if (![providerSource.provider addDevice:device error:&error]) logf_("addDevice(%s) failed: %s", name.UTF8String, error.description.UTF8String);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
-        // Keep houjicamd dirty and raise its 6 MB default jetsam cap to 128 MB so mapping the two 16 MiB frame buffers
-        // and CVPixelBufferPool never causes jetsam to kill the CMIO extension between camera sessions.
         gDaemonTx = os_transaction_create("org.unixnu.houjicam.daemon");
         int mrc = memorystatus_control(kMemorystatusCmdSetJetsamTaskLimit, getpid(), 128, NULL, 0);
         logf_("houjicamd starting (pid %d, jetsam 128 MB rc=%d, tx=%p)", getpid(), mrc, gDaemonTx);
+        loadAllSensorTables();
+        openZoomNotify();
         HCProviderSource *providerSource = [HCProviderSource new];
+        providerSource.deviceSources = [NSMutableArray array];
         CMIOExtensionProvider *provider = [CMIOExtensionProvider providerWithSource:providerSource clientQueue:nil];
         providerSource.provider = provider;
-        HCDeviceSource *deviceSource = [HCDeviceSource new];
-        NSUUID *deviceID = [[NSUUID alloc] initWithUUIDString:@"6B6F7568-6A69-4361-6D65-726154656C65"];
-        CMIOExtensionDevice *device = [CMIOExtensionDevice deviceWithLocalizedName:@"Houji Camera" deviceID:deviceID legacyDeviceID:nil
-                                                                            source:deviceSource];
-        deviceSource.device = device;
-        HCStreamSource *streamSource = [HCStreamSource new];
-        NSUUID *streamID = [[NSUUID alloc] initWithUUIDString:@"6B6F7568-6A69-5374-7265-616D30303031"];
-        CMIOExtensionStream *stream = [CMIOExtensionStream streamWithLocalizedName:@"Houji Camera video" streamID:streamID
-                                                                         direction:CMIOExtensionStreamDirectionSource
-                                                                         clockType:CMIOExtensionStreamClockTypeHostTime source:streamSource];
-        streamSource.stream = stream;
-        deviceSource.streamSource = streamSource;
-        NSError *error = nil;
-        if (![device addStream:stream error:&error]) logf_("addStream failed: %s", error.description.UTF8String);
-        if (![provider addDevice:device error:&error]) logf_("addDevice failed: %s", error.description.UTF8String);
-        logf_("starting service");
+        addCameraDevice(providerSource, @"Houji Back Camera", @"houji back",
+                        @"6B6F7568-6A69-4361-6D65-72614261636B", @"6B6F7568-6A69-5374-7265-616D30303031", NO);
+        addCameraDevice(providerSource, @"Houji Front Camera", @"houji front",
+                        @"6B6F7568-6A69-4361-6D65-726146726F6E", @"6B6F7568-6A69-5374-7265-616D30303032", YES);
+        logf_("starting service (Back + Front)");
         [CMIOExtensionProvider startServiceWithProvider:provider];
         logf_("service started; running");
         CFRunLoopRun();

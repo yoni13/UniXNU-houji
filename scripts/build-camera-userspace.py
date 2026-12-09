@@ -165,8 +165,6 @@ def main():
     if len(jobs) != 1:
         raise SystemExit("expected one com.apple.cameracaptured job")
     jobs[0]["StandardErrorPath"] = jobs[0]["StandardOutPath"] = "/private/var/tmp/cameracaptured.err"
-    # The Adreno Metal plugin's refusals (NBLOG) on that stderr too.
-    jobs[0].setdefault("EnvironmentVariables", {})["NMB_LOG_STDERR"] = "1"
     daemons = merged["LaunchDaemons"]
     if any(job.get("Label") == TEST_RUN_LABEL for job in daemons.values()):
         raise SystemExit(f"{TEST_RUN_LABEL} is a job of this image: not taking its label")
