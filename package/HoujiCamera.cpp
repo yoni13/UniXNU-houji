@@ -162,7 +162,7 @@ __attribute__((section("__DATA,__data"))) Camera kCameras[4] = {
     {"tele", 113, 114, 103, 110, 125, 0x15054, 0x1506c, {"ldob10", 1800, true}, {nullptr, 0, false}, {"ldoe1", 1104, false}, 1, 0x2d, false},
 };
 volatile int32_t gOnly = -1;   // a console request for one cell
-volatile unsigned gStreamVariant, gCaptureSettle;   // "camera stream N"; optional settle for "camera capture CELL SETTLE"
+volatile unsigned gStreamVariant, gCaptureSettle, gCaptureRxCfg1;   // "camera stream N"; optional settle/rx_cfg1 for "camera capture CELL SETTLE RXCFG1"
 
 // camcc PLL2 (Rivian EVO at camcc + 0x2000; camcc-sm8650.c cam_cc_pll2_config, clk-alpha-pll.c clk_rivian_evo_pll_configure and
 // alpha_pll_lucid_5lpe_enable): L 50 from the 19.2 MHz crystal, 960 MHz. The MCLK RCGs take its even output as source 3; 24 MHz is
@@ -478,13 +478,14 @@ void csidConfigure(unsigned phy, bool cphy, uint32_t dt) {
     // CFG1: MIPI packing and pixel store only. With mainline's drop and crop enables (bits 5-8) and the drop patterns at their reset
     // values, RDI 0 reported FRAME_DROP_SOF/SOL/EOL for every frame and passed none on (root566; cam_ife_csid880.h path_irq_desc).
     // Frame, pixel and line drop: pattern 0, period 1, nothing dropped.
-    csid(0x510) = (1u << 15) | (1u << 10); dsb();
+    csid(0x510) = (1u << 15) | (1u << 10) | (1u << 3); dsb();
+    csid(0x580) = 1u; dsb();
     csid(0x540) = 0u; csid(0x544) = 1u; csid(0x558) = 0u; csid(0x55c) = 1u; csid(0x560) = 0u; csid(0x564) = 1u; dsb();
     csid(0x54c) = 0u; csid(0x548) = 1u; csid(0x504) = 0u; dsb();
     csid(0x500) |= 1u << 31; dsb();
     if (cphy) csid(0x200) = 2u | (0x0210u << 4) | ((phy + 1u) << 20) | (1u << 24);
     else      csid(0x200) = 3u | (0x3210u << 4) | ((phy + 1u) << 20);
-    csid(0x204) = 1u; dsb();
+    csid(0x204) = (cphy && gCaptureRxCfg1) ? (gCaptureRxCfg1 & 0xffffu) : 1u; dsb();
 }
 void csidStop() {csid(0x504) = 0u; csid(0x500) = 0u; csid(0x200) = 0u; dsb();}
 
@@ -682,15 +683,13 @@ void captureTele(Rpmh &rpmh) {
         const bool done = streamMd ? gStreamSeq != 0 : waitBits(&csid(0x8c), 1u << 1, true, 500000);
         const bool rup = csid(0xec) & (1u << 23);
         const int frames = read16(cfg.i2cAddr, 0x0005);
-        uint32_t phySt[11];
-        for (unsigned n = 0; n < 11; ++n) phySt[n] = gCsiphy1.va[(0x1000 + 0xb0 + 4 * n) / 4] & 0xff;
-        IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x unmap %08x %08x short %08x %08x long %08x %08x rdi %08x top %08x, cphy hdr %08x lanes %02x %02x %02x, phy status %02x %02x %02x %02x %02x %02x"
-              " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248),
+        IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x unmap %08x %08x short %08x %08x long %08x %08x rdi %08x top %08x, cphy hdr %08x lanes %02x %02x %02x, fm %08x %08x %08x camif %08x %08x\n",
+              (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248),
               (unsigned)csid(0x210), (unsigned)csid(0x214), (unsigned)csid(0x218),
               (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c),
               (unsigned)csid(0x22c), (unsigned)(gCsiphy1.va[0x358 / 4] & 0xff), (unsigned)(gCsiphy1.va[0x758 / 4] & 0xff),
-              (unsigned)(gCsiphy1.va[0xb58 / 4] & 0xff), phySt[0], phySt[1],
-              phySt[2], phySt[3], phySt[4], phySt[5], phySt[6], phySt[7], phySt[8], phySt[9], phySt[10]);
+              (unsigned)(gCsiphy1.va[0xb58 / 4] & 0xff), (unsigned)csid(0x588), (unsigned)csid(0x58c), (unsigned)csid(0x590),
+              (unsigned)csid(0x538), (unsigned)csid(0x53c));
         dumpRegs("vfe-after", gVfeLite0, 0x0, 0x80); dumpRegs("vfe-after", gVfeLite0, 0x200, 0x280); dumpRegs("vfe-after", gVfeLite0, 0x2c0, 0x2e0);
         dumpRegs("vfe-after", gVfeLite0, 0x460, 0x4a0);
         dumpRegs("csid-after", gCsidLite0, 0x7c, 0x9c); dumpRegs("csid-after", gCsidLite0, 0x580, 0x600);
@@ -857,11 +856,16 @@ extern "C" void houji_camera_command(const char *what) {
     gStreamVariant = (stream && what[6] == ' ' && what[7] >= '0' && what[7] <= '9') ? (unsigned)(what[7] - '0') : 0;
     const unsigned off = capture ? 7 : 5;
     gOnly = (!stream && what[off] == ' ' && what[off + 1] >= '0' && what[off + 1] <= '3') ? what[off + 1] - '0' : -1;
-    unsigned csVal = 0;
+    unsigned csVal = 0, rxVal = 0;
     if (capture && gOnly >= 0 && what[off + 2] == ' ') {
-        for (const char *p = what + off + 3; *p >= '0' && *p <= '9'; ++p) csVal = csVal * 10u + (unsigned)(*p - '0');
+        const char *p = what + off + 3;
+        for (; *p >= '0' && *p <= '9'; ++p) csVal = csVal * 10u + (unsigned)(*p - '0');
+        if (*p == ' ') {
+            ++p;
+            for (; *p >= '0' && *p <= '9'; ++p) rxVal = rxVal * 10u + (unsigned)(*p - '0');
+        }
     }
-    gCaptureSettle = csVal;
+    gCaptureSettle = csVal; gCaptureRxCfg1 = rxVal;
     if (!native_camera_stats[0]) native_camera_stats[0] = 7;
     thread_t t = nullptr;
     if (kernel_thread_start(cameraThread, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
