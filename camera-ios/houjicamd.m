@@ -275,9 +275,17 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         }
     }
     #undef HC_PX
+    uint64_t rawSum = 0, ySum = 0;
+    if (_camera % 30 == 0) {
+        for (unsigned i = 0; i < 64; ++i) {
+            rawSum += raw[(top + (i * rows / 64)) * _rawPitch + left + i * 32];
+            ySum += yp[(i * kHeight / 64) * ys + i * 16];
+        }
+    }
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    if (_camera++ % 300 == 0) logf_("camera frame %llu (kernel sequence %llu, buffer %llu)", (unsigned long long)_camera,
-                                     (unsigned long long)st[0], (unsigned long long)st[1]);
+    if (_camera++ % 30 == 0) logf_("camera frame %llu (seq %llu, buf %llu, rawSum %llu, ySum %llu, gain %.2f)",
+                                   (unsigned long long)_camera, (unsigned long long)st[0], (unsigned long long)st[1],
+                                   (unsigned long long)rawSum, (unsigned long long)ySum, _gain);
     return YES;
 }
 - (void)emit {

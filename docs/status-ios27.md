@@ -232,6 +232,13 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
         `0x0204=0x0100`). Verified in `root634` (`hcf=1` mounting `H6ISP.mediacapture`, `houji_l3=0`): late `Camera.app` open at
         `222 s` started in 3 s (450 frames, 0 empty polls), shutter capture populated the real photo thumbnail with neutral white
         balance and no edge artifacts, and closing + 25 s idle + reopening restarted the live stream in 2 s.
+      - **Live viewfinder updates (`root635`–`root641`, seed `leanlc140`):** `Camera.app` preview previously froze on frame 1
+        (`0 / 1,400,000` pixels changed over 5 s in `root634`/`root635`) even while kernel DMA (`rawSum`) and `houjicamd` (`ySum`)
+        updated at 30 fps (`root636`): `BWImageQueueSinkNode` defaulted to `syncStrategy=3` (`_displayTimeSyncedWithFramePTS:`) +
+        `fenceSupportEnabled=1`, which schedules `CAImageQueue` display times against hardware VSync timestamps not emitted by the
+        GOP framebuffer. Hooking `setSyncStrategy:` → `0` (immediate) and `setFenceSupportEnabled:` → `NO` in `houjicamplg.m` fixed
+        live updates (`root641`: `1,338,609 / 1,400,000` viewfinder pixels updated over 4 s, AE converged smoothly to sharp,
+        neutral-WB live video).
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
