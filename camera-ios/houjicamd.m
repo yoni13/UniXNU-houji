@@ -75,8 +75,8 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     io_connect_t _connect;              // the kernel's frames, 0 without them
     mach_vm_address_t _raw[2];
     uint64_t _rawWidth, _rawHeight, _rawPitch, _lastSeq, _camera;
-    float _gain;
-    uint8_t _lut[256];
+    float _gain, _rGain, _bGain;
+    uint8_t _lutR[256], _lutG[256], _lutB[256];
 }
 - (instancetype)init {
     if (!(self = [super init])) return nil;
@@ -163,7 +163,13 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     IOObjectRelease(service);
     if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames open: 0x%x", kr); _connect = 0; return; }
     uint64_t out[4] = {}; uint32_t n = 4;
-    kr = IOConnectCallScalarMethod(_connect, 0, NULL, 0, out, &n);
+    // Retry briefly on kIOReturnBusy (0xe00002d5): stopStream returns while cameraThread is still powering down (~50-200 ms).
+    for (int attempt = 0; attempt < 25; ++attempt) {
+        n = 4;
+        kr = IOConnectCallScalarMethod(_connect, 0, NULL, 0, out, &n);
+        if (kr != (kern_return_t)0xe00002d5) break;
+        usleep(40000);
+    }
     if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames start: 0x%x", kr); IOServiceClose(_connect); _connect = 0; return; }
     _rawWidth = out[0]; _rawHeight = out[1]; _rawPitch = out[2];
     for (uint32_t i = 0; i < 2; ++i) {
@@ -189,41 +195,58 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
     if (IOConnectCallScalarMethod(_connect, 1, NULL, 0, st, &n) != KERN_SUCCESS || !st[0] || st[1] > 1 || !_raw[st[1]]) return NO;
     _lastSeq = st[0];
     const uint8_t *raw = (const uint8_t *)_raw[st[1]];
-    // 16:9 out of the 4:3 frame: the full width, the middle rows; output pixel (x, y) takes the GRBG quad at (sx, sy), both even.
-    const uint64_t rows = _rawWidth * kHeight / kWidth, top = ((_rawHeight - rows) / 2) & ~1ull;
+    // 16:9 out of the 4:3 frame, trimming 16 edge columns on each side (sensor optical-black/border artifact).
+    const uint64_t left = 16, usableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
+    const uint64_t rows = usableW * kHeight / kWidth, top = ((_rawHeight - rows) / 2) & ~1ull;
     // The 8 high bits of pixel x of a MIPI RAW10 line: byte (x / 4) * 5 + x % 4.
     #define HC_PX(line, x) ((line)[((x) >> 2) * 5 + ((x) & 3)])
     CVPixelBufferLockBaseAddress(buffer, 0);
     uint8_t *yp = CVPixelBufferGetBaseAddressOfPlane(buffer, 0), *uvp = CVPixelBufferGetBaseAddressOfPlane(buffer, 1);
     const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
     static uint16_t sxs[kWidth];
-    for (unsigned x = 0; x < kWidth; ++x) sxs[x] = (uint16_t)((x * _rawWidth / kWidth) & ~1u);
-    // Lightweight auto-gain + black-level subtraction (S5KJN1 OB=64 in RAW10 -> 16 in 8-bit) + sRGB gamma LUT.
-    if (_gain < 1.0f) _gain = 4.0f;
-    uint64_t sum = 0;
+    for (unsigned x = 0; x < kWidth; ++x) sxs[x] = (uint16_t)((left + x * usableW / kWidth) & ~1u);
+    // Lightweight AE + Gray-World AWB + black-level subtraction (S5KJN1 OB=64 in RAW10 -> 16 in 8-bit) + sRGB gamma LUTs.
+    if (_gain < 1.0f) { _gain = 4.0f; _rGain = 1.35f; _bGain = 1.45f; }
+    uint64_t sumR = 0, sumG = 0, sumB = 0;
     unsigned samples = 0;
     for (unsigned gy = 1; gy < 18; ++gy) {
         const uint64_t sy = (top + (gy * rows / 18)) & ~1ull;
-        const uint8_t *l0 = raw + sy * _rawPitch;
+        const uint8_t *l0 = raw + sy * _rawPitch, *l1 = l0 + _rawPitch;
         for (unsigned gx = 1; gx < 32; ++gx) {
             const unsigned sx = sxs[gx * kWidth / 32];
-            int v = (int)HC_PX(l0, sx) - 16;
-            if (v > 0) sum += (uint64_t)v;
+            int g = ((int)HC_PX(l0, sx) + (int)HC_PX(l1, sx + 1)) / 2 - 16;
+            int r = (int)HC_PX(l0, sx + 1) - 16;
+            int b = (int)HC_PX(l1, sx) - 16;
+            if (g > 0) sumG += (uint64_t)g;
+            if (r > 0) sumR += (uint64_t)r;
+            if (b > 0) sumB += (uint64_t)b;
             ++samples;
         }
     }
-    const float mean = samples ? (float)sum / (float)samples : 16.0f;
-    float targetGain = mean > 1.0f ? (52.0f / mean) : 12.0f;
+    const float gMean = samples ? (float)sumG / (float)samples : 16.0f;
+    const float rMean = samples ? (float)sumR / (float)samples : 16.0f;
+    const float bMean = samples ? (float)sumB / (float)samples : 16.0f;
+    float targetGain = gMean > 1.0f ? (52.0f / gMean) : 12.0f;
     if (targetGain < 1.0f) targetGain = 1.0f;
     if (targetGain > 12.0f) targetGain = 12.0f;
     _gain = _gain * 0.85f + targetGain * 0.15f;
-    for (int v = 0; v < 256; ++v) {
-        float lin = (v > 16) ? ((float)(v - 16) * _gain / 239.0f) : 0.0f;
-        if (lin > 1.0f) lin = 1.0f;
-        int out = (int)(255.0f * powf(lin, 1.0f / 2.2f) + 0.5f);
-        _lut[v] = (uint8_t)(out < 0 ? 0 : (out > 255 ? 255 : out));
+    float tR = rMean > 2.0f ? (gMean / rMean) : 1.35f;
+    float tB = bMean > 2.0f ? (gMean / bMean) : 1.45f;
+    if (tR < 0.85f) tR = 0.85f; if (tR > 2.2f) tR = 2.2f;
+    if (tB < 0.85f) tB = 0.85f; if (tB > 2.2f) tB = 2.2f;
+    _rGain = _rGain * 0.90f + tR * 0.10f;
+    _bGain = _bGain * 0.90f + tB * 0.10f;
+    const float gains[3] = { _gain * _rGain, _gain, _gain * _bGain };
+    uint8_t *luts[3] = { _lutR, _lutG, _lutB };
+    for (int c = 0; c < 3; ++c) {
+        for (int v = 0; v < 256; ++v) {
+            float lin = (v > 16) ? ((float)(v - 16) * gains[c] / 239.0f) : 0.0f;
+            if (lin > 1.0f) lin = 1.0f;
+            int out = (int)(255.0f * powf(lin, 1.0f / 2.2f) + 0.5f);
+            luts[c][v] = (uint8_t)(out < 0 ? 0 : (out > 255 ? 255 : out));
+        }
     }
-    const uint8_t *lut = _lut;
+    const uint8_t *lutR = _lutR, *lutG = _lutG, *lutB = _lutB;
     const BOOL fullRange = (_activeFormatIndex == 0);
     for (unsigned y = 0; y < kHeight; ++y) {
         const uint64_t sy = (top + y * rows / kHeight) & ~1ull;
@@ -231,9 +254,9 @@ enum { kWidth = 1280, kHeight = 720, kFps = 30 };
         uint8_t *yr = yp + y * ys, *uvr = uvp + (y / 2) * uvs;
         for (unsigned x = 0; x < kWidth; ++x) {
             const unsigned sx = sxs[x];
-            const int g = lut[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
-            const int r = lut[HC_PX(l0, sx + 1)];
-            const int b = lut[HC_PX(l1, sx)];
+            const int g = lutG[(HC_PX(l0, sx) + HC_PX(l1, sx + 1)) >> 1];
+            const int r = lutR[HC_PX(l0, sx + 1)];
+            const int b = lutB[HC_PX(l1, sx)];
             if (fullRange) {
                 yr[x] = (uint8_t)((77 * r + 150 * g + 29 * b + 128) >> 8);
                 if (!(y & 1) && !(x & 1)) {
