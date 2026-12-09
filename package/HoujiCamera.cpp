@@ -550,9 +550,18 @@ void streamLoop(uint8_t *const va[2], const uint64_t pa[2], uint64_t frameBytes)
     while (gStreamRun && idle < 25) {
         bool frame = false;   // slept, not spun: a spinning poll would hold a core for most of every 33 ms frame
         for (unsigned ms = 0; ms < 200 && !(frame = (csid(0x8c) & (1u << 1)) != 0); ++ms) IOSleep(1);
-        if (!frame) {++idle; ++gStreamTimeouts; continue;}
+        if (!frame) {
+            ++idle; ++gStreamTimeouts;
+            // Recover RDI0 if a transient C-PHY CCIF_VIOLATION (bit 29) halted it.
+            if (csid(0xec) & (1u << 29)) {
+                csid(0x504) = 0u; csid(0xf4) = 0xffffffffu; csid(0x94) = 2u; csid(0x14) = 1u; dsb();
+                vfe(kWm0 + 0x04) = (uint32_t)(pa[cur] >> 8); dsb();
+                csid(0x504) = 1u; csid(0x18) = (1u << 4) | (1u << 20); dsb();
+            }
+            continue;
+        }
         idle = 0;
-        csid(0x94) = 2u; csid(0x14) = 1u; dsb();                     // buf done RDI 0 cleared
+        csid(0x94) = 2u; csid(0xf4) = 0xffffffffu; csid(0x14) = 1u; dsb();   // buf done RDI 0 + RDI status cleared
         const unsigned done = cur;
         cur ^= 1u;
         vfe(kWm0 + 0x04) = (uint32_t)(pa[cur] >> 8); dsb();
