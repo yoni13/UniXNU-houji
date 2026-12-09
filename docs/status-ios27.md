@@ -218,6 +218,20 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
       JPEG) and `CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade = True` (`leanlc135`, `root625`, no API-violation
       pardon) allowed tapping the shutter button in native `Camera.app` without crashing, populating the photo thumbnail and keeping the
       live S5KJN1 viewfinder running.
+    - **Production reliability, image quality & Wi-Fi + touch (`4bfc894`–`edc27ff`, `root627`–`root634`, seed `leanlc138`):**
+      - Moved `kCameras` and console name tables to `__DATA,__data` (`942697b`) so the kernel links with `HOUJI_WIFI_LINK=1` within
+        the `0x120000` `__DATA_CONST` prelink budget (`en0` WCN7850 Wi-Fi 7 up in 980 ms); defaulted `tp=1` (1 ms touch poll + frame
+        drain) in `HoujiTouch.cpp` (`2ab0e45`).
+      - Prevented `houjicamd` idle jetsam kills between sessions (`2ab0e45`: `com.apple.private.memorystatus`, 128 MB task limit,
+        `os_transaction_create`, `houjicamtest` `RunAtLoad=False`).
+      - Pre-allocated the two 16 MiB physically contiguous DMA frame buffers at boot in `HoujiCameraService.cpp` (`ef502a7`,
+        `buffers 2/2`), fixing late `Camera.app` opens that previously failed with `kIOReturnNoMemory` (`0xe00002bd`) once RAM fragmented
+        and fell back to synthetic colour bars (`root633`).
+      - Added `kIOReturnBusy` retry on quick stream restarts, 16-column edge crop, black-level subtraction, auto-gain, Gray-World AWB,
+        and 3-channel sRGB gamma LUTs in `houjicamd.m` (`4bfc894`, `edc27ff`), plus bumped S5KJN1 exposure/gain (`0x0202=0x0f00`,
+        `0x0204=0x0100`). Verified in `root634` (`hcf=1` mounting `H6ISP.mediacapture`, `houji_l3=0`): late `Camera.app` open at
+        `222 s` started in 3 s (450 frames, 0 empty polls), shutter capture populated the real photo thumbnail with neutral white
+        balance and no edge artifacts, and closing + 25 s idle + reopening restarted the live stream in 2 s.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
