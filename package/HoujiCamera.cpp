@@ -416,9 +416,11 @@ const PhyReg kLaneRegs[] = {
 // - D-PHY 4-lane: CTRL5 = 0xd5 (lanes 0-3 + clock), kLaneRegs with settle count
 // - C-PHY 3-trio: CTRL5 = 0x2a (trios 0-2), csiphy_3ph_v2_2_0_reg + 2.5 Gsps AFE settings (cam_csiphy_2_2_0_hwreg.h)
 void csiphyUp(bool cphy, unsigned settle) {
-    phyCtrl(0) = 1u; dsb(); IODelay(5000); phyCtrl(0) = 0u; dsb();
+    phyCtrl(0) = 1u; dsb(); IODelay(5000);
     if (cphy) {
-        phyCtrl(5) = 0x2au; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
+        gCsiphy1.va[0x1084 / 4] = 0u; gCsiphy1.va[0x108c / 4] = 0u;
+        phyCtrl(7) = 0x7au; phyCtrl(6) = 1u; phyCtrl(5) = 0x2au; dsb();
+        phyCtrl(0) = 0x0eu; dsb(); IODelay(3048);   // CSIPHY_3PH_REGS reset exit (cam_csiphy_2_2_0_hwreg.h)
         for (unsigned t = 0; t < 3; ++t) {
             const uint32_t b = 0x0200u + t * 0x0400u;
             gCsiphy1.va[(b + 0xf4) / 4] = 0x00u; gCsiphy1.va[(b + 0xf8) / 4] = 0x00u;
@@ -448,6 +450,7 @@ void csiphyUp(bool cphy, unsigned settle) {
         }
         IODelay(10);
     } else {
+        phyCtrl(0) = 0u; dsb();
         phyCtrl(5) = 0xd5u; phyCtrl(6) = 1u; phyCtrl(7) = 0x02u; phyCtrl(0) = 0u; dsb();
         for (const PhyReg &r : kLaneRegs) {
             gCsiphy1.va[r.addr / 4] = r.type == 2 ? settle : r.value; dsb();
