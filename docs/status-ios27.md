@@ -193,6 +193,31 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     `cameracaptured` stayed alive the entire boot (`inactive 150/1` untouched, `limit 4310 MB`, `dirty 0x5`, footprint 178–411 MB,
     peak 68.4 C); kernel streamed 74 live S5KJN1 frames (`0` ECC/CRC/SMMU errors, `0` empty polls); `houjicamd` delivered 54 live
     frames; `houjicamtest` received 60 frames (`frame 30: samples 31 33 34 30`, `frame 60: samples 32 33 34 30`, clean `stopRunning`).
+  - **Native `Camera.app` & standard `AVFoundation` APIs (`430a741`, `root606`–`root625`, seeds `leanlc127`–`leanlc135`):**
+    - `430a741` added `IODeviceTree:/arm-io/isp` (`camera-rear=1`, descriptive-only, gated by `hcf=1`) and `board.toml`
+      `[adt.product.camera.u32]` (`video-cap=1`, `rear-max-video-fps-720p=30`) so `libMobileGestalt` reports rear/video camera
+      capabilities and SpringBoard displays the native `Camera.app` icon (`root606`).
+    - On first launch (`root607`, `crashlog=Camera`), `Camera.app` threw `Unsupported format ((null))` inside
+      `-[AVCaptureFigVideoDevice _setActiveFormat:resetVideoZoomFactorAndMinMaxFrameDurations:sessionPreset:]`:
+      `-[AVCaptureSession deviceFormatForSessionPreset:device:]` requests `'420f'` (`kCVPixelFormatType_420YpCbCr8BiPlanarFullRange`)
+      for `AVCaptureSessionPresetHigh` and `AVCaptureSessionPresetPhoto`, and `deviceFormatForSessionPreset:sourceVideoFormat:` only
+      falls back across pixel formats for `AVCaptureDeviceTypeExternal` (not `BuiltInWideAngleCamera`). Updating `camera-ios/houjicamd.m`
+      to advertise both `1280x720 '420f'` (full-range BT.601) and `1280x720 '420v'` (video-range BT.601) fixed `Camera.app` launch and
+      live viewfinder streaming (`root608`, `root611`, `root612`: live S5KJN1 viewfinder rendered in native `Camera.app`, green privacy
+      dot lit, `VIDEO | PHOTO | PORTRAIT` modes).
+    - **Standard Camera APIs (`root615`, `root620`, `camera-ios/houjicamtest.m`):** `AVCaptureSessionPresetPhoto` +
+      `AVCaptureVideoDataOutput` (`1280x720 '420f'`, 37–49 live frames) + `AVCapturePhotoOutput` (`capturePhotoWithSettings:delegate:`)
+      verified end-to-end: `photoOutput` reports `codecs=[jpeg]`, `fileTypes=[public.jpeg,public.tiff]`, `livePhotoSup=1`,
+      `movieRecSup=1`, `maxDims=1280x720`, and delivered a `1280x720` JPEG (`37,935` bytes in `root615`, `37,675` bytes in `root620`,
+      `error none`, ~160 ms).
+    - **Native `Camera.app` shutter capture (`root613`–`root625`):** Because houji has no AppleAVE hardware HEVC encoder,
+      `AVCapturePhotoOutput.availablePhotoCodecTypes` offers `[jpeg]` only; `Camera.app` defaulted to HEIC (`hvc1`) and threw in
+      `-[AVCapturePhotoOutput beginMomentCaptureWithSettings:delegate:]`, and on first launch `CAMUserPreferences` ran its one-time
+      SpatialOverCapture upgrade (`CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade`) resetting encoding back to HEIC.
+      Seeding `mobile/Library/Preferences/com.apple.camera.plist` with `CAMUserPreferenceCaptureEncodingBehavior = 1` (Most Compatible
+      JPEG) and `CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade = True` (`leanlc135`, `root625`, no API-violation
+      pardon) allowed tapping the shutter button in native `Camera.app` without crashing, populating the photo thumbnail and keeping the
+      live S5KJN1 viewfinder running.
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
   (`FigCaptureCMIOExtensionSessionDeviceDelegate`); providers are launchd daemons found through the launch event
   `com.apple.cmio.registerassistantservice.system-extensions.matching` (`CMIOExtensionBundleIdentifier`), as ContinuityCaptureAgent
