@@ -364,6 +364,21 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
 - A launchd daemon without an entry in `com.apple.jetsamproperties.D93.plist` keeps 6 MB while inactive and the job's
   JetsamProperties are not taken; houjicamtest raises its own limit (`memorystatus_control` SET_MEMLIMIT_PROPERTIES, entitlement
   `com.apple.private.memorystatus`).
+- **Native `Camera.app` continuous live viewfinder & shutter capture** (`a617d62`, `gpu75`, `leanlc151`, `root657`–`root658`):
+  - **Root cause of viewfinder freeze (`root634`–`root656`):** after ~13 frames, `BWPixelBufferPool` (`cap=13`) returned `NULL` and
+    `BWPixelTransferNode` emitted `PixelTransferFailure` forever (`0/1,400,000` viewfinder pixel diff across consecutive screenshots).
+    `root656` showed 10/13 pool `IOSurface`s had `cameracaptured` local `useCount=0` while global `IOSurfaceIsInUse=1`. In
+    `AdrenoMetal` (`NativeBridgeMetalFrontend.mm`), `-[NBTexture countUse]` called `IOSurfaceIncrementUseCount` in `backboardd`
+    (`gCountsSurfaceUse = nativeIsRenderServer()`) for the entire lifetime of cached `NBTexture`s; because `QuartzCore` caches
+    `MTLTexture`s for `CAImageQueue` YUV surfaces across frames and manages their use-count itself, all 13 surfaces stayed permanently
+    in use.
+  - **Fix (`scripts/adrenometal-zzzzzzzzzzzzzzzzz-yuv-no-usecount.patch`, `a617d62`, `gpu75`):** skip `IOSurfaceIncrementUseCount` in
+    `-[NBTexture countUse]` for multi-plane surfaces (`IOSurfaceGetPlaneCount(_surface) >= 2`).
+  - **Verified (`root657`–`root658`, `HOUJI_WIFI_LINK=1`, `tp=1`, `houji_l3=0`, `hcf=1`):** `BWImageQueueSinkNode renderSB` streamed
+    continuously past 660 frames (~30 fps) with 0 `newPixelBuffer -> NULL`, 0 `emitDrop`, and 0 `emitErr`; 5 consecutive `fbshot.py`
+    screenshots (`screen658_f1.png`–`f5.png`, 2 s apart) showed **96.43%–96.46%** viewfinder pixel change (`>4` in 51%–53% of pixels,
+    `mean_abs` ~3.0) on every step `f1→f2`, `f2→f3`, `f3→f4`, and `f4→f5`, and tapping the shutter populated the bottom-left photo
+    thumbnail while the live viewfinder continued streaming.
 
 ## Boot images
 
