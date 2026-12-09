@@ -676,14 +676,31 @@ void captureTele(Rpmh &rpmh) {
         sensorProgramCell(cell, cfg.i2cAddr, failed, !streamMd);
         r[0] = 18;
         write16(cfg.i2cAddr, 0x0100, 0x01, 1);
+        if (cfg.cphy) {
+            if (!waitBits(&csid(0x8c), 1u << 1, true, 150000)) {
+                const uint32_t u0 = csid(0x210), u1 = csid(0x214);
+                const uint32_t udt = (u0 >> 16) & 0x3fu, uvc = (u0 >> 22) & 0x1fu, uwc = u0 & 0xffffu;
+                IOLog("HOUJI CAMERA: CPHY unmapped hdr0=%08x hdr1=%08x (vc=%u dt=0x%02x wc=%u)\n",
+                      (unsigned)u0, (unsigned)u1, (unsigned)uvc, (unsigned)udt, (unsigned)uwc);
+                if (u0 && (udt != 0x2bu || uvc != 0u)) {
+                    csid(0x504) = 0u; dsb();
+                    if (uvc > 3u) {csid(0x204) |= (1u << 2); dsb();}
+                    csid(0x500) = (1u << 6) | (1u << 8) | (0xfu << 12) | (udt << 16) | (uvc << 22); dsb();
+                    csid(0x500) |= 1u << 31; dsb();
+                    csid(0x504) = 1u; dsb();
+                    csid(0x18) = (1u << 4) | (1u << 20); dsb();
+                }
+            }
+        }
         if (streamMd) {gStreamStarted = gStreamStarted + 1; streamLoop(vas, pas, cfg.stride * cfg.height);}
         const bool done = streamMd ? gStreamSeq != 0 : waitBits(&csid(0x8c), 1u << 1, true, 500000);
         const bool rup = csid(0xec) & (1u << 23);
         const int frames = read16(cfg.i2cAddr, 0x0005);
         uint32_t phySt[11];
         for (unsigned n = 0; n < 11; ++n) phySt[n] = gCsiphy1.va[(0x1000 + 0xb0 + 4 * n) / 4] & 0xff;
-        IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x short %08x %08x long %08x %08x rdi %08x top %08x, cphy hdr %08x lanes %02x %02x %02x, phy status %02x %02x %02x %02x %02x %02x"
-              " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248), (unsigned)csid(0x218),
+        IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x unmap %08x %08x short %08x %08x long %08x %08x rdi %08x top %08x, cphy hdr %08x lanes %02x %02x %02x, phy status %02x %02x %02x %02x %02x %02x"
+              " %02x %02x %02x %02x %02x\n", (unsigned)csid(0x240), (unsigned)csid(0x244), (unsigned)csid(0x248),
+              (unsigned)csid(0x210), (unsigned)csid(0x214), (unsigned)csid(0x218),
               (unsigned)csid(0x21c), (unsigned)csid(0x220), (unsigned)csid(0x224), (unsigned)csid(0xec), (unsigned)csid(0x7c),
               (unsigned)csid(0x22c), (unsigned)(gCsiphy1.va[0x358 / 4] & 0xff), (unsigned)(gCsiphy1.va[0x758 / 4] & 0xff),
               (unsigned)(gCsiphy1.va[0xb58 / 4] & 0xff), phySt[0], phySt[1],

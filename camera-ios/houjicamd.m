@@ -54,7 +54,7 @@ typedef struct {
 } HCCellCfg;
 
 static const HCCellCfg kCellCfg[4] = {
-    {0, 4096, 3072, 5120, 0x10, 1u, 34, 1, "wide"},       // OVX9000 C-PHY 19.2 MHz
+    {0, 4096, 3072, 5120, 0x10, 1u, 32, 1, "wide"},       // OVX9000 C-PHY 19.2 MHz (3.0 Gsps)
     {1, 3264, 2448, 4080, 0x10, 0u, 29, 1, "front"},      // OV32B40 D-PHY 19.2 MHz
     {2, 4080, 3072, 5104, 0x3d, 2u, 29, 0, "ultra-wide"}, // S5KJN1  D-PHY 24 MHz
     {3, 4080, 3072, 5104, 0x2d, 2u, 29, 0, "tele"},       // S5KJN1  D-PHY 24 MHz
