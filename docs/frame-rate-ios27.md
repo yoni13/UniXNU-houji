@@ -5,6 +5,32 @@ line, mapped to the swap clock) to its first frame, then over the 0.8 s after th
 swaps (console `swaps`). These are frames the render server delivered to the scanout copy, not a measured panel refresh: the panel
 keeps the boot firmware's mode and has no TE/vblank sync here.
 
+## Control Center on the everyday boot, 2026-12-11 (root738-root739, kernel `6c091ee`)
+
+The frame-thread placement and floors that `t-bal.sh` set from the console (side Q4) were never applied on a normal boot, so the
+everyday line opened Control Center at about 35 fps. They are now default (opt-out `fpl=0`, `houji_cpu_frame_pct` / `houji_cpu_touch_pct`):
+- `HoujiUsbConsole.c` fpl: every 3 s, backboardd's compositing thread (lowest-id `com.apple.coreanimation.display`) to cpu5, its
+  render-server and `native-metal-encode` threads and SpringBoard's main thread to cpu7 (`houji_thread_bind_cpu`), again when an id changes.
+- `HoujiCpuDvfs.cpp`: interaction frame and touch floors 100 % (were 65 / 85); they apply only within 3 s of a touch.
+
+Measured with `cc.sh` (t-bal.sh's gestures: open `swipe 1120 15 1120 700 200`, swaps at 0.8 and 1.5 s, `openfps.py`), seed leanlc183,
+normal line (`tt=1 hs=9 tu-bc=8 m2v-async=1 metal-flow=6 m2v-wake=1 tu-ac=1 vsync=120 gpu-opp=stock`), 54-59 C, untraced:
+
+| Setup (root738 from the console unless said) | Opens | Mean fps (range) |
+|---|---|---|
+| Default (L3 follows the CPU, floors 65/85) | 6 | 35.3 (30.9-38.9) |
+| Floors 100/100 only | 5 | 32.6 (27.1-37.9) |
+| Placement, floors 45/65, L3 0 | 6 | 52.0 (45.1-59.5) |
+| Placement, floors 65/85, L3 0 | 6 | 58.2 (41.4-66.5) |
+| Placement, floors 100/100, L3 0 | 6 | 56.1 (48.9-67.2) |
+| Placement, floors 65/85, L3 1 (default L3) | 5 | 64.1 (45.1-75.4) |
+| Placement, floors 100/100, L3 1 | 5 | 73.6 (51.6-82.9) |
+| **root739: the new defaults, nothing from the console** | **12** | **73.0 (58.0-83.3)**, first frames 7-196 ms |
+
+root739: the four threads bound at 47 s and 65 s of boot (`HOUJI FPL`), the bound display thread the busy one (68.6 s of CPU against
+2.9 s for the render-server thread), `gpuf` hangs 0 faults 0, idle afterwards at no floor and 10 % loads. Not shown: more than one boot,
+battery drain over a day, and other animations (app launch, home swipe) by number.
+
 ## Morning summary, 2026-11-23 (root365-root376)
 
 **Best measured configuration: about 53 fps untraced Control Center opens, up from about 42.** All opt-in:
