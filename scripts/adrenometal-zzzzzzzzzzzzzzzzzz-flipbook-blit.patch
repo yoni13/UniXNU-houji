@@ -1,19 +1,24 @@
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
-@@ -462,6 +462,16 @@ static id deviceForPort(unsigned port) {
+@@ -462,6 +462,21 @@ static id deviceForPort(unsigned port) {
                      (void)patchCodeWord(0x1857096bc + (at - 0x1845ce544), 0xf9401808, 0xd65f03c0);
                  }
              }
 +        // houji (24B156, on unless dcpb=1): QuartzCore's use_dcp_blitter() (its dispatch_once block, 0x184595bfc) answers NO. With it
 +        // the Always On flip book left each frame's copy-forward and composition to the display coprocessor's blitter, which this GOP
-+        // display does not have: every Always On frame reached the panel black (root710-715, "Using FlipBook, use_dcp_blitter=1").
++        // display does not have: every Always On frame reached the panel black (root710-716, "Using FlipBook, use_dcp_blitter=1").
 +        // The block's `and w8, w8, w9` becomes `mov w8, #0`; CoreAnimation then draws the flip book frames itself.
 +        if (!bootArgSet("dcpb=1"))
 +            if (void *qc = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
 +                const uintptr_t at = (uintptr_t)ptrauth_strip(qc, ptrauth_key_function_pointer);
-+                if (!((at ^ 0x1845ce544) & 0x3fff))
++                if (!((at ^ 0x1845ce544) & 0x3fff)) {
 +                    (void)patchCodeWord(0x184595c2c + (at - 0x1845ce544), 0x0a090108, 0x52800008);
++                    // backboardd's flip book reads the answer at startup, before this device exists (root716 still logged
++                    // use_dcp_blitter=1): its cached byte (0x1eb060328, read by swap_frame and the other flip book paths) is cleared too.
++                    volatile uint8_t *answer = (volatile uint8_t *)(0x1eb060328 + (at - 0x1845ce544));
++                    if (*answer == 1) *answer = 0;
++                }
 +            }
          if (!nativeIsRenderServer()) return device = clientDevice(port);
  #endif
