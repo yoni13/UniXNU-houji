@@ -440,7 +440,7 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
         ++_frame; return;
     }
     int rc = [self fillFromCamera:buffer];
-    if (rc < 0) { CVPixelBufferRelease(buffer); return; }
+    if (rc < 0 || (rc == 0 && _connect)) { CVPixelBufferRelease(buffer); return; }
     if (rc == 0) [self fill:buffer];
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     CMSampleTimingInfo timing = {CMTimeMake(1, kFps), CMTimeMake((int64_t)now, 1000000000), kCMTimeInvalid};
