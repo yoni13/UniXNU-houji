@@ -468,6 +468,24 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
   8 s): after the first two minutes 59-65 C (from 70-73 C), 60-215 frames per 10 s, no houjilog/diagnosticd or analytics in `top`.
   Still seen: cameracaptured 0.8-1.3 cores for the first ~2 minutes (its start-up; mostly waiting in the sampled thread), StocksWidget
   relaunched every ~40 s at ~0.9 core for some minutes (no crash line; stopped by itself).
+- **cameracaptured at boot** (`board.toml` text fixup `06667ce`, `root720`–`root730`): launchd keeps cameracaptured alive from boot
+  (KeepAlive on the CameraCapture feature flag), and its start-up preload ran CMCapture's `PrewarmThreadSafeSBPs` (whatever
+  `preload_shaders_mask` says): Metal pipelines of the still-image processors for every mode in CameraSetup.plist (NRF denoise,
+  RegPyrFusion, bilateral grid, software flash; `ustack` of its busiest thread, 0.8 of a core), about a core for two minutes on every boot.
+  Its shader cache is in `/var/mobile/tmp/com.apple.cameracaptured/m2v`, which launchd's dirs_cleaner empties at boot; its sandbox
+  refused `<cache>/com.apple.metal`, `<cache>/com.apple.metalfe/m2v` and `<cache>/m2v` (AdrenoMetal patch `...-cache-metalfe`, gpu78/79,
+  kept: harmless for processes that may write there). A plugin patch of the function came too late (the prewarm opens the Metal
+  device). The text fixup `dyld_shared_cache_arm64e.13+0x52a048` (pacibsp → ret) is applied before any process: `root730` shows no
+  cameracaptured in 8 start-up `top` samples; Camera.app's viewfinder is live (60 % of pixels change between two screenshots 4 s apart)
+  and a photo is taken (thumbnail). The plugin patch (`...-camera-prewarm`, gpu80) stays as a second guard.
+- **Keyboard** (`root721`, `root722`, `root730`): Spotlight pulled down during the start-up load (cameracaptured, iconservicesagent,
+  widgets compiling) showed its search field without a keyboard, also with `bgj=1`; a tap or a second open showed it. On `root730`
+  (no cameracaptured prewarm) the keyboard came up on the first Spotlight open. One boot; not yet checked in other apps.
+- **Stutter** (`root724`–`root730`, console `swaps`/`disp`): Control Center opening is GPU-bound: each frame's copy to the GOP
+  framebuffer waits behind its blur rendering (`offer` 25-104 ms, `done` up to 155 ms; a copy alone takes 3-7 ms, as in a Settings
+  launch), about 20 fps (34-100 ms intervals) even at 62-64 C with the GPU touch boost (834 MHz for 1 s after a touch). Settings'
+  launch gaps (100-950 ms) are inside the app with the copy immediate. Right after boot the burst lift is off above 70 C (smoothed) and
+  the stock skin table caps the clusters at 1.25-1.6 GHz, which adds to both. `gfr` refresh copies are off by default (`61fe0ea`).
 
 ## Boot images
 
