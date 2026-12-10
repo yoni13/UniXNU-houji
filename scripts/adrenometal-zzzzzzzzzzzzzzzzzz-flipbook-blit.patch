@@ -1,0 +1,20 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -462,6 +462,16 @@ static id deviceForPort(unsigned port) {
+                     (void)patchCodeWord(0x1857096bc + (at - 0x1845ce544), 0xf9401808, 0xd65f03c0);
+                 }
+             }
++        // houji (24B156, on unless dcpb=1): QuartzCore's use_dcp_blitter() (its dispatch_once block, 0x184595bfc) answers NO. With it
++        // the Always On flip book left each frame's copy-forward and composition to the display coprocessor's blitter, which this GOP
++        // display does not have: every Always On frame reached the panel black (root710-715, "Using FlipBook, use_dcp_blitter=1").
++        // The block's `and w8, w8, w9` becomes `mov w8, #0`; CoreAnimation then draws the flip book frames itself.
++        if (!bootArgSet("dcpb=1"))
++            if (void *qc = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
++                const uintptr_t at = (uintptr_t)ptrauth_strip(qc, ptrauth_key_function_pointer);
++                if (!((at ^ 0x1845ce544) & 0x3fff))
++                    (void)patchCodeWord(0x184595c2c + (at - 0x1845ce544), 0x0a090108, 0x52800008);
++            }
+         if (!nativeIsRenderServer()) return device = clientDevice(port);
+ #endif
+         // The discovery releases the accelerator port when it is done; the monitor and the scanout client keep using it.
