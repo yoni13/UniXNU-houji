@@ -908,43 +908,69 @@ extern "C" void houji_screen_command(const char *what) {
         if(v>=HBL_MIN && v<=HBL_MAX && gScreenLock){IOLockLock(gScreenLock);gLevelReq=0x80000000u|v;IOLockWakeup(gScreenLock,(void *)&gScreenReq,false);IOLockUnlock(gScreenLock);}
     }
 }
+static void houjiScreenLevel(unsigned level) {
+    if(level<HBL_MIN)level=HBL_MIN;
+    if(level>HBL_MAX)level=HBL_MAX;
+    if(!gScreenLock)return;
+    IOLockLock(gScreenLock);gLevelReq=0x80000000u|level;IOLockWakeup(gScreenLock,(void *)&gScreenReq,false);IOLockUnlock(gScreenLock);
+}
 // houji bl (on by default, bl=0 off; the iOS 16/18 port's HoujiBacklight, fork kernel/overlay/iokit/Kernel/houji-buttons/HoujiScreen.cpp): the brightness
 // service CoreBrightness, BrightnessControl and SpringBoardFoundation look for. It keeps its own class: user space's
 // io_object_conforms_to(..., "AppleARMBacklight") answers yes for it (patches/xnu/houji-backlight.patch), and backboardd's
 // IODisplayParameters writes are let through by the NativeSandboxGrantProcess property (UniXNU zzwb-native-sandbox-grant-set-properties).
 // Without any backlight the power key never locked (root461-483). This port has no panel command path, so levels are only recorded
-// (console "bl"), not sent to the panel.
+// (console "bl") and, since the panel command path (scr), sent to the panel as DCS 0x51 levels (blp=0: recorded only).
 extern "C" {volatile uint32_t houji_bl_stats[4];}   // [0] registered, [1] brightness writes, [2] last 0..65536 value, [3] refused writes
 class HoujiBacklight : public IOService {
     OSDeclareDefaultStructors(HoujiBacklight)
 public:
+    // The panel's range in milli-nits (BrightnessMilliNits, as AppleARMBacklight publishes it): without it CoreBrightness read
+    // MaxNits = MinNits = 0 (root714), and the Always On flip book's frames came out black. 2 to 600 nits: the panel's SDR range.
+    static constexpr uint64_t kMinMilliNits=2000,kMaxMilliNits=600000;
+    static uint64_t milliNits(unsigned fraction) {return kMinMilliNits+(uint64_t)fraction*(kMaxMilliNits-kMinMilliNits)/65536;}
+    static OSDictionary *range(uint64_t lo,uint64_t hi,uint64_t value) {
+        OSDictionary *d=OSDictionary::withCapacity(3);
+        OSNumber *a=OSNumber::withNumber(lo,32),*b=OSNumber::withNumber(hi,32),*v=OSNumber::withNumber(value,32);
+        if(d && a && b && v){d->setObject("min",a);d->setObject("max",b);d->setObject("value",v);}
+        else OSSafeReleaseNULL(d);
+        OSSafeReleaseNULL(a);OSSafeReleaseNULL(b);OSSafeReleaseNULL(v);
+        return d;
+    }
     void publish(unsigned fraction) {
-        OSDictionary *b=OSDictionary::withCapacity(3),*p=OSDictionary::withCapacity(1);
-        OSNumber *min=OSNumber::withNumber(0ULL,32),*max=OSNumber::withNumber(65536ULL,32),*v=OSNumber::withNumber(fraction,32);
-        if(b && p && min && max && v) {
-            b->setObject("min",min);b->setObject("max",max);b->setObject("value",v);p->setObject("brightness",b);
-            setProperty("IODisplayParameters",p);
-        }
-        OSSafeReleaseNULL(b);OSSafeReleaseNULL(p);OSSafeReleaseNULL(min);OSSafeReleaseNULL(max);OSSafeReleaseNULL(v);
+        OSDictionary *p=OSDictionary::withCapacity(2),*b=range(0,65536,fraction),*n=range(kMinMilliNits,kMaxMilliNits,milliNits(fraction));
+        if(p && b && n){p->setObject("brightness",b);p->setObject("BrightnessMilliNits",n);setProperty("IODisplayParameters",p);}
+        OSSafeReleaseNULL(b);OSSafeReleaseNULL(n);OSSafeReleaseNULL(p);
     }
     static OSNumber *number(OSObject *o) {
         if(auto *n=OSDynamicCast(OSNumber,o))return n;
         if(auto *d=OSDynamicCast(OSDictionary,o))return OSDynamicCast(OSNumber,d->getObject("value"));
         return nullptr;
     }
-    // CoreBrightness: {brightness: 0..65536 (a number or {value}), FadePeriod and other display keys ignored}
+    // CoreBrightness: {brightness: 0..65536 or BrightnessMilliNits (a number or {value}), FadePeriod and other display keys ignored}
     static bool values(OSObject *object,unsigned *fraction) {
         auto *d=OSDynamicCast(OSDictionary,object);
-        OSNumber *b=d?number(d->getObject("brightness")):nullptr;
-        if(!d || d->getCount()>16 || !b || b->unsigned64BitValue()>65536)return false;
-        *fraction=b->unsigned32BitValue();
-        return true;
+        if(!d || d->getCount()>16)return false;
+        if(OSNumber *b=number(d->getObject("brightness"))) {
+            if(b->unsigned64BitValue()>65536)return false;
+            *fraction=b->unsigned32BitValue();return true;
+        }
+        if(OSNumber *m=number(d->getObject("BrightnessMilliNits"))) {
+            uint64_t v=m->unsigned64BitValue();
+            if(v<kMinMilliNits)v=kMinMilliNits;
+            if(v>kMaxMilliNits)v=kMaxMilliNits;
+            *fraction=(unsigned)((v-kMinMilliNits)*65536/(kMaxMilliNits-kMinMilliNits));return true;
+        }
+        return false;
     }
     IOReturn setProperties(OSObject *object) override {
         unsigned fraction=0;
         if(!values(object,&fraction)){houji_bl_stats[3]=houji_bl_stats[3]+1;return kIOReturnBadArgument;}
         houji_bl_stats[1]=houji_bl_stats[1]+1;houji_bl_stats[2]=fraction;
         publish(fraction);
+        // the level to the panel (DCS 0x51 through the screen thread), linear in nits; blp=0 records it only
+        static int forward=-1;
+        if(forward<0){unsigned v=1;PE_parse_boot_argn("blp",&v,sizeof v);forward=v==1;}
+        if(forward)houjiScreenLevel((unsigned)(milliNits(fraction)*HBL_MAX/kMaxMilliNits));
         return kIOReturnSuccess;
     }
 };
