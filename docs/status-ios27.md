@@ -430,6 +430,34 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     - Warm Settings launch (3 rounds): **69–74 fps**, `<=9 ms` **44–68%**, `<=17 ms` **72–76%** (vs `42–55 fps`, `<=9 ms` 0–19%).
     - Home Screen swipes: long hitches (`34–100 ms`) dropped **4.3×** (`135–141` → **32**).
     - Control Center open/close: **`<=20 ms` frames 558 / 620 (90.0%)** (vs 286 / 372 = 77% in `root694`).
+- **Wi-Fi scans again** (seed `leanlc174`, `root709`): every boot from `root501` on had scans end at once in wifid
+  (`Completed Apple80211ScanAsync on en0 (0x3) with 0 networks`; the driver got no scan request, type 10, at all; `MSIs` stayed at ~102).
+  The camera userspace build (`~/b/camb/in/launchd.plist` on the Mac) had been given the lean launchd cache (`tmp/lean-cache4`, 691 jobs:
+  42 jobs fewer, among them `locationd`, `searchd`, `wifianalyticsd`, which `app-launch-ios27.md` had decided to keep). The camera
+  seeds now merge into the full Wi-Fi cache (`wifi-userspace/xpc/launchd.plist`, 733 jobs). `root709`: the driver's first scan
+  returned 6 results. Joining after the data reset is not re-verified.
+- **Power key and Always On** (`975ef76`, `05bf091`, `24cc5a8`, `9773dbe`, `1e96bf5`, `0992c35`; GPU userspace `gpu77`; `root708`–`root717`):
+  - Every lock with `aod=1` crashed backboardd: QuartzCore's flip book asserts `display_iomfb()->frame_info_enabled()` in
+    `CA::WindowServer::IOMFBFlipBook::swap_frame` (`windowserver-iomfb-flipbook.cpp:232`; `root708`, 3 of 3 locks, symbolicated with the
+    shared-cache slide found from `__pthread_kill`'s words); SpringBoard was then restarted and the lock screen came back lit.
+    `aod=1` now turns the FrameInfo reports on (`fb-frameinfo` level 2 unless given): no crash on any lock since (`root710`–`root717`).
+    Level 1 (keys, no reports) left the render server on the boot logo (`root710`).
+  - The flip book then ran (BacklightServices: `AlwaysOnLive` → `Flipbook`, one frame a minute) but every frame reached the panel black.
+    Not the ambient sensor (BacklightServices: `alwaysOnResolvedEnabled = 1`, no suppression) and not a render/copy race (refresh copies of
+    the last frame 150 ms and 1 s after it, `gfr`, `24cc5a8`, changed nothing; kept). The backlight now publishes
+    `BrightnessMilliNits` 2-600 nits (CoreBrightness had read `MaxNits = MinNits = 0`, `9773dbe`), which also did not change it.
+    The cause: `Using FlipBook, use_dcp_blitter=1` — each frame's copy-forward and composition were left to the display coprocessor's
+    blitter. The AdrenoMetal plugin (`scripts/adrenometal-zzzzzzzzzzzzzzzzzz-flipbook-blit.patch`, on unless `dcpb=1`) makes
+    `use_dcp_blitter()` answer NO and clears its cached byte (backboardd reads it before the plugin loads). `root717` (seed `leanlc179`):
+    the locked framebuffer holds the dimmed Always On lock screen (1.40 M lit pixels, mean luminance 71 in the top 1200 rows), the clock
+    advanced 8:28 → 8:29 on the minute frame, wake returned the lit lock screen, 0 GPU hangs or faults, 0 backboardd/SpringBoard exits.
+  - The panel itself: `scr` (`LegacyDisplayProbe.cpp`, ported from the iOS 16/18 HoujiScreen.cpp) sends DCS display off/on (0x28/0x29) and
+    brightness (0x51) through DSI0's command DMA FIFO. Console `screen off`/`screen on` sent 4 commands, 0 failed, and the panel answered a
+    DCS 0x52 brightness read (level 307) (`root710`); that the panel goes dark is not yet confirmed by eye. With Always On, iOS never asks
+    for the display off; with Always On switched off (`aod=0`, `root709`), a lock sends `request_power_change ... powerstate 0` and a
+    blank swap — whether that reaches `applyStateRequest` with requested 0 (`scr=1`) is not verified. CoreBrightness has not written a
+    brightness level to the backlight service yet (console `bl`: writes 0), so the panel keeps its boot level in Always On.
+  - Not verified: power draw in Always On; the boot line's other features after these seeds beyond the checks above.
 
 ## Boot images
 

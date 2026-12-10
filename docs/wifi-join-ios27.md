@@ -20,7 +20,7 @@ Risks are a 24B156 cache/parser mismatch, rejected detached signature or trust h
 
 The boot line was at its 1000-byte limit, so the features below no longer need an argument: each is on unless set to 0.
 `kvb` (kernel events up to a cluster), `srgb` (sRGB display, Safari pages draw), `bl` (backlight service: the power key locks),
-`aod` and `apt` (Always On and Limit Frame Rate rows), `wsd` (scan-done for held-results scans, auto-join), `vrr` (1 s longest
+`aod` (Always On row; with it the FrameInfo reports, see status-ios27.md) and `apt` (Limit Frame Rate row; off by default since a4760dd), `wsd` (scan-done for held-results scans, auto-join), `vrr` (1 s longest
 frame interval). `afq=1` (the AdrenoMetal plugin patch) is still an argument. The experiments that changed nothing stay opt-in:
 `hidb`, `dpn`, `wre`, `vfl`. The notes below keep the arguments as they were written for each test.
 
