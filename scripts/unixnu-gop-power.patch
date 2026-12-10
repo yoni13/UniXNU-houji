@@ -1,0 +1,24 @@
+diff --git a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+--- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
++++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+@@ -38,6 +38,7 @@ extern "C" uint64_t native_legacy_surface_width(OSObject *),native_legacy_surfac
+ extern "C" uint64_t native_legacy_surface_stride(OSObject *),native_legacy_surface_allocation(OSObject *);
+ extern "C" uint32_t native_legacy_surface_format(OSObject *),native_legacy_surface_planes(OSObject *);
+ extern "C" void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uint64_t miny,uint64_t maxx,uint64_t maxy);
++extern "C" void houji_display_state_request(uint32_t,uint32_t,uint32_t,uint32_t,bool);
+ extern "C" void native_legacy_frame_colors_observed(const uint32_t *colors,const uint64_t *counts,uint64_t other);
+ extern "C" void native_legacy_swap_validation_observed(bool,unsigned,const void *,const void *);
+ // The surface of a rejected swap, as the validator read it: width, height, format, planes, stride, allocation, descriptor length.
+@@ -568,6 +569,12 @@ public:
+         OriginalLegacyStateRequest request={1,0,0,1,1,{}};
+         applyStateRequest(&request,false);
+     }
++    // houji: iOS's display power requests reach the family's state setter (the requested word) where a platform subclass would switch the
++    // panel; LegacyDisplayProbe.cpp (houji_display_state_request) turns the panel off and on over DSI. The original setter runs unchanged.
++    int applyStateRequest(OriginalLegacyStateRequest *request,bool notify) override {
++        if(request && primary)houji_display_state_request(request->skipRequested,request->requested,request->skipPowered,request->powered,notify);
++        return IOMobileFramebufferLegacy::applyStateRequest(request,notify);
++    }
+     bool start(IOService *provider) override {
+         if(!startDisplay(provider))return false;
+         publishOneLayer();

@@ -109,7 +109,6 @@ void houji_framebuffer_shot(unsigned cols, unsigned rows)
 	houji_framebuffer_shot_region(0, 0, (unsigned)video.v_width, (unsigned)video.v_height, cols, rows);
 }
 void houji_prof_command(const char *s __unused) { ABSENT("prof"); }
-void houji_screen_command(const char *s __unused) { ABSENT("screen"); }
 void houji_sleep_now(void) { ABSENT("sleep"); }
 void houji_power_command(const char *s __unused) { ABSENT("pw"); }
 void houji_pm_report(void) { ABSENT("pm"); }

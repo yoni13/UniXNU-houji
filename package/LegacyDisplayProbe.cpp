@@ -14,6 +14,7 @@
 #include <libkern/c++/OSDictionary.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <sys/proc.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
@@ -93,8 +94,10 @@ volatile uint32_t native_legacy_prepare_calls,native_legacy_prepare_reason,nativ
 volatile uint32_t native_legacy_prepare_failures,native_legacy_prepare_retried,native_legacy_prepare_max_attempts;
 volatile uint64_t native_legacy_prepare_wait_us;
 static uint64_t probeNowUs(void) {uint64_t ns;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/1000;}
+static void houjiScreenFrame(bool blank);
 bool native_legacy_prepare_scanout(void) {
     native_legacy_prepare_calls=native_legacy_prepare_calls+1;native_legacy_prepare_reason=0;native_legacy_prepare_attempts=0;
+    houjiScreenFrame(false);
     if (!boot_progress_prepare_scanout) return true;
     if (ml_at_interrupt_context()) {native_legacy_prepare_reason=1;return false;}
     if (!ml_get_interrupts_enabled()) {native_legacy_prepare_reason=2;return false;}
@@ -177,6 +180,7 @@ volatile uint32_t native_legacy_frame_time[NATIVE_LEGACY_FRAMES];
 volatile uint64_t native_legacy_frame_stats[NATIVE_LEGACY_FRAMES][5];
 static uint64_t frameEpoch;
 void native_legacy_frame_observed(unsigned kind,uint64_t count,uint64_t minx,uint64_t miny,uint64_t maxx,uint64_t maxy) {
+    if(kind==1)houjiScreenFrame(true);
     uint32_t n=native_legacy_frame_count;
     uint64_t now,frequency;
     __asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(now));__asm__ volatile("mrs %0, cntfrq_el0":"=r"(frequency));
@@ -640,12 +644,14 @@ static void displayReport(void *, wait_result_t) {
         if (strcmp(now, last)) {strlcpy(last, now, sizeof last); IOLog("HOUJI DISPLAY: %s\n", now);}
     }
 }
-// houji aod (on by default, aod=0 off) / apt (off by default, apt=1 on): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
+// houji aod (off by default, aod=1 on) / apt (off by default, apt=1 on): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
 // aod=1 "always-on-time" (DeviceSupportsAlwaysOnTime, which Display & Brightness tests for its Always On row) and "always-on-device"
-// (DeviceSupportsAlwaysOnDisplay); apt=1 "supports-apt" (SupportsPerseus: the adaptive refresh panel, ProMotion — off by default because
+// (DeviceSupportsAlwaysOnDisplay) — off by default because every lock then crashed backboardd: QuartzCore's Always On flip book asserts
+// display_iomfb()->frame_info_enabled() in CA::WindowServer::IOMFBFlipBook::swap_frame (windowserver-iomfb-flipbook.cpp:232; root708,
+// 3 of 3 power-key locks), SpringBoard was restarted and the lock screen came back lit; apt=1 "supports-apt" (SupportsPerseus: the adaptive refresh panel, ProMotion — off by default because
 // APT down-throttles UI animations to 48/60 Hz on the GOP framebuffer: root702 apt=0 lifted launch <=9 ms frames from 2-14% to 64-67%).
 static void houjiDisplayNode() {
-    unsigned aod=1,apt=0;
+    unsigned aod=0,apt=0;
     PE_parse_boot_argn("aod",&aod,sizeof aod);PE_parse_boot_argn("apt",&apt,sizeof apt);
     if(aod!=1 && apt!=1)return;
     IORegistryEntry *armio=IORegistryEntry::fromPath("/arm-io",gIODTPlane);
@@ -684,6 +690,167 @@ static void houjiSrgbProduct() {
     if(OSData *v=OSData::withBytes(gamut,sizeof gamut)){product->setProperty("artwork-display-gamut",v);v->release();}
     IOLog("HOUJI SRGB: /product artwork-display-gamut set to sRGB\n");
     product->release();
+}
+// houji scr (scr=1 by default, scr=0 off): the panel follows iOS's display power, as the iOS 16/18 port's HoujiScreen.cpp did (fork
+// kernel/overlay/iokit/Kernel/houji-buttons/HoujiScreen.cpp). scr=1: iOS's requests reach the framebuffer's state setter
+// (scripts/unixnu-gop-power.patch, NativeLegacyDisplay::applyStateRequest: the "requested" word, 0 off). scr=2: a blank swap (all layers
+// off over black) turns the panel off and the next frame turns it on. Off: brightness 0, DCS display off (0x28) and with psl=1 sleep in
+// (0x10); on: sleep out (0x11, 120 ms) when it slept, display on (0x29), then the brightness the panel reported before the first off
+// (DCS 0x52). Commands go through DSI0's command DMA FIFO (one page at 0x0ae94000) with HoujiBacklightProtocol.h; no DSI register is
+// read or written before the first command. Console: "screen off|on|state|mode N|LEVEL".
+#include "HoujiBacklightProtocol.h"
+// [0] stage (1 mapped, -1 map failed) [1] panel on [2] level [3] commands sent [4] failed [5] last cause (1 iOS, 2 blank, 4 console)
+// [6] iOS state requests [7] level read from the panel [8] last requested word [9] last powered word [10] blank swaps [11] mode
+extern "C" {volatile int32_t houji_screen_stats[12];}
+namespace {
+IOMemoryMap *gDsiMap;
+volatile uint8_t *gDsi;
+uint32_t dsiRead(void *,unsigned off) {
+    const uint32_t v=*reinterpret_cast<volatile uint32_t *>(gDsi+off);
+    __asm__ volatile("dmb oshld" ::: "memory");
+    return v;
+}
+void dsiWrite(void *,unsigned off,uint32_t v) {
+    __asm__ volatile("dmb oshst" ::: "memory");
+    *reinterpret_cast<volatile uint32_t *>(gDsi+off)=v;
+    __asm__ volatile("dsb osh" ::: "memory");
+}
+HoujiDsiCommand gDsiCmd;
+unsigned gScreenLevel;
+bool gScreenOn=true,gScreenSlept,gScreenSleepIn,gScreenByBlank;
+uint32_t gScreenReq;   // 0 none; 1 off, 2 on; bits 8+: cause
+uint32_t gLevelReq;    // 0 none; 0x80000000 | level
+IOLock *gScreenLock;
+volatile uint32_t gFrameSeq,gBlankSeq;
+volatile int32_t *const sst=houji_screen_stats;
+bool screenMap() {
+    if(gDsi)return true;
+    IODeviceMemory *m=IODeviceMemory::withRange(0x0ae94000ULL,0x1000);
+    gDsiMap=m?m->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+    OSSafeReleaseNULL(m);
+    if(!gDsiMap){sst[0]=-1;return false;}
+    gDsi=reinterpret_cast<volatile uint8_t *>(gDsiMap->getVirtualAddress());
+    gDsiCmd.io={nullptr,dsiRead,dsiWrite};
+    sst[0]=1;return true;
+}
+// one transfer, waited for with 1 ms sleeps (the protocol's 50 ms command limit)
+bool screenSend(const uint32_t *words,unsigned count) {
+    if(!screenMap())return false;
+    gDsiCmd.failed=false;
+    if(!gDsiCmd.begin(words,count,probeNowUs())){sst[4]=sst[4]+1;return false;}
+    for(unsigned i=0;i<80;++i) {
+        const int r=gDsiCmd.poll(probeNowUs());
+        if(r){if(r<0){sst[4]=sst[4]+1;gDsiCmd.failed=false;}else sst[3]=sst[3]+1;return r>0;}
+        IOSleep(1);
+    }
+    sst[4]=sst[4]+1;return false;
+}
+bool screenDcs(uint8_t command) {const uint32_t w=0x80050000u|command;return screenSend(&w,1);}
+bool screenLevel(unsigned level) {
+    const uint32_t words[2]={0xc0390003u,0xff000051u|((level&255)<<16)|((level>>8)<<8)};
+    return screenSend(words,2);
+}
+bool screenReadLevel(unsigned *level) {
+    if(!screenMap())return false;
+    gDsiCmd.failed=false;
+    if(!gDsiCmd.readBrightness(probeNowUs()))return false;
+    int r=0;
+    for(unsigned i=0;i<80 && !(r=gDsiCmd.poll(probeNowUs()));++i)IOSleep(1);
+    if(r<=0){gDsiCmd.failed=false;return false;}
+    for(unsigned i=0;i<50;++i) {
+        const uint32_t control=dsiRead(nullptr,0x1d4);
+        if(dsiRead(nullptr,0x110)&(1u<<24))return false;
+        if((control>>16)>=4)return houjiBacklightReadback(control,dsiRead(nullptr,0x6c),level);
+        IOSleep(1);
+    }
+    return false;
+}
+void screenOff(int cause) {
+    if(!gScreenOn)return;
+    if(!gScreenLevel) {
+        unsigned level=0;
+        if(screenReadLevel(&level) && level>=HBL_MIN && level<=HBL_MAX){gScreenLevel=level;sst[7]=(int32_t)level;}
+    }
+    if(gScreenLevel)screenLevel(0);
+    const bool ok=screenDcs(0x28);
+    if(ok && gScreenSleepIn){screenDcs(0x10);IOSleep(5);gScreenSlept=true;}
+    gScreenOn=false;sst[1]=0;sst[5]=cause;
+    IOLog("HOUJI SCREEN: off (%s)%s%s, level %u\n",cause==1?"iOS":cause==2?"blank":"console",ok?"":" FAILED",gScreenSlept?", asleep":"",gScreenLevel);
+}
+void screenOn(int cause) {
+    if(gScreenOn)return;
+    if(gScreenSlept){screenDcs(0x11);IOSleep(120);gScreenSlept=false;}
+    const bool ok=screenDcs(0x29);
+    IOSleep(1);
+    if(gScreenLevel)screenLevel(gScreenLevel);
+    gScreenOn=true;gScreenByBlank=false;sst[1]=1;sst[5]=cause;
+    IOLog("HOUJI SCREEN: on (%s)%s, level %u\n",cause==1?"iOS":cause==2?"blank":"console",ok?"":" FAILED",gScreenLevel);
+}
+void screenThread(void *,wait_result_t) {
+    for(;;) {
+        IOLockLock(gScreenLock);
+        if(!gScreenReq && !gLevelReq) {
+            // while a blank swap holds the panel off, look for the next frame every 50 ms
+            uint64_t deadline=0;clock_interval_to_deadline(gScreenByBlank?50:1000,kMillisecondScale,&deadline);
+            IOLockSleepDeadline(gScreenLock,(void *)&gScreenReq,deadline,THREAD_UNINT);
+        }
+        const uint32_t req=gScreenReq,level=gLevelReq;gScreenReq=gLevelReq=0;
+        IOLockUnlock(gScreenLock);
+        if(level){gScreenLevel=level&0xffff;sst[2]=(int32_t)gScreenLevel;if(gScreenOn)screenLevel(gScreenLevel);}
+        if((req&3)==1){screenOff((int)(req>>8));if((req>>8)==2)gScreenByBlank=true;}
+        else if((req&3)==2)screenOn((int)(req>>8));
+        else if(gScreenByBlank && !gScreenOn) {
+            // a frame after the blank one, still there 50 ms later (a blank swap's own fill finishes within a few ms)
+            const uint32_t seq=gFrameSeq;
+            if(seq!=gBlankSeq){IOSleep(50);if(gFrameSeq!=gBlankSeq)screenOn(2);}
+        }
+    }
+}
+void screenPost(uint32_t req) {
+    if(!gScreenLock)return;
+    IOLockLock(gScreenLock);gScreenReq=req;IOLockWakeup(gScreenLock,(void *)&gScreenReq,false);IOLockUnlock(gScreenLock);
+}
+}  // namespace
+static void houjiScreenStart() {
+    unsigned mode=1;PE_parse_boot_argn("scr",&mode,sizeof mode);
+    unsigned sleepIn=0;PE_parse_boot_argn("psl",&sleepIn,sizeof sleepIn);
+    gScreenSleepIn=sleepIn==1;sst[11]=(int32_t)mode;
+    if(!mode || gScreenLock || !(gScreenLock=IOLockAlloc()))return;
+    thread_t t=nullptr;
+    if(kernel_thread_start(screenThread,nullptr,&t)==KERN_SUCCESS)thread_deallocate(t);
+    IOLog("HOUJI SCREEN: mode %u (%s), panel sleep %s\n",mode,mode==1?"iOS state":"blank swaps",gScreenSleepIn?"on":"off");
+}
+// From NativeLegacyDisplay::applyStateRequest (scripts/unixnu-gop-power.patch), before the original setter.
+extern "C" void houji_display_state_request(uint32_t skipRequested,uint32_t requested,uint32_t skipPowered,uint32_t powered,bool notify) {
+    const int32_t n=sst[6];sst[6]=n+1;
+    if(!skipRequested)sst[8]=(int32_t)requested;
+    if(!skipPowered)sst[9]=(int32_t)powered;
+    if(n<64)IOLog("HOUJI SCREEN: state request %d: requested %u%s powered %u%s notify %d\n",n,requested,skipRequested?" (skip)":"",
+                  powered,skipPowered?" (skip)":"",notify);
+    if(sst[11]==1 && !skipRequested)screenPost(requested?(2u|0x100u):(1u|0x100u));
+}
+static void houjiScreenFrame(bool blank) {
+    if(blank) {
+        gBlankSeq=gFrameSeq;sst[10]=sst[10]+1;
+        // not the render server's first frame after a start (frame 0 of every backboardd is a blank swap)
+        if(sst[11]==2 && gFrameSeq>120)screenPost(1u|0x200u);
+    } else gFrameSeq=gFrameSeq+1;
+}
+extern "C" void houji_screen_command(const char *what) {
+    if(!strcmp(what,"state")) {
+        const volatile int32_t *s=houji_screen_stats;
+        IOLog("HOUJI SCREEN STATE: stage %d on %d level %d sent %d failed %d cause %d ios-requests %d panel-level %d requested %d powered %d blanks %d mode %d frames %u\n",
+              s[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7],s[8],s[9],s[10],s[11],gFrameSeq);
+        if(gDsi)IOLog("HOUJI SCREEN DSI: ctrl %08x status %08x cmd-mode %08x int %08x dma-ctrl %08x\n",dsiRead(nullptr,4),dsiRead(nullptr,8),
+                      dsiRead(nullptr,0x15c),dsiRead(nullptr,0x110),dsiRead(nullptr,0x3c));
+    }
+    else if(!strncmp(what,"mode ",5)){sst[11]=what[5]-'0';IOLog("HOUJI SCREEN: mode %d\n",sst[11]);}
+    else if(!strcmp(what,"off"))screenPost(1u|0x400u);
+    else if(!strcmp(what,"on"))screenPost(2u|0x400u);
+    else {
+        unsigned v=0;for(const char *c=what;*c>='0' && *c<='9';++c)v=v*10+(unsigned)(*c-'0');
+        if(v>=HBL_MIN && v<=HBL_MAX && gScreenLock){IOLockLock(gScreenLock);gLevelReq=0x80000000u|v;IOLockWakeup(gScreenLock,(void *)&gScreenReq,false);IOLockUnlock(gScreenLock);}
+    }
 }
 // houji bl (on by default, bl=0 off; the iOS 16/18 port's HoujiBacklight, fork kernel/overlay/iokit/Kernel/houji-buttons/HoujiScreen.cpp): the brightness
 // service CoreBrightness, BrightnessControl and SpringBoardFoundation look for. It keeps its own class: user space's
@@ -750,6 +917,7 @@ static void houjiBacklightStart(IOService *provider) {
 void native_legacy_display_late_probe(void) {
     houjiDisplayNode();
     houjiSrgbProduct();
+    houjiScreenStart();
     {thread_t thread = nullptr; if (kernel_thread_start(busyReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     {thread_t thread = nullptr; if (kernel_thread_start(displayReport, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);}
     // First: AppleImage4's start already waits for an IOAESAccelerator, holding its expert lock (SoftwareAesProbe.cpp).

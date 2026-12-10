@@ -247,6 +247,11 @@ owned, native = [], []
 for i, (name, _) in enumerate(compiled):
     if name.startswith(('__ZN19NativeLegacyDisplay', '__ZNK19NativeLegacyDisplay')):
         owned.append(i)
+        # An owned override may call the original it replaces (IOMobileFramebufferLegacy::X, e.g. applyStateRequest): bind that name to
+        # the slot's original target, which no inherited entry provides any more. Never an abstract slot's trap.
+        base = name.replace('19NativeLegacyDisplay', '25IOMobileFramebufferLegacy', 1)
+        if i not in pure and base not in bindings and any(n == base and k == 1 for n, _, k in symbols):
+            bindings[base] = slots[i][0] + slide
     elif '25IOMobileFramebufferLegacy' in name:
         require(i not in pure, f'No unresolved original abstract target at slot {i}')
         require(bindings.get(name, slots[i][0] + slide) == slots[i][0] + slide, 'One original address per name')
