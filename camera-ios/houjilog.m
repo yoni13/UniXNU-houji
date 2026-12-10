@@ -67,9 +67,9 @@ int main(void) {
             @"(process == 'Camera') OR "
             @"(process == 'cameracaptured' AND (subsystem BEGINSWITH 'com.apple.cameracapture' OR subsystem BEGINSWITH 'com.apple.cmio' "
             @"OR subsystem BEGINSWITH 'com.apple.CoreMediaIO' OR subsystem BEGINSWITH 'com.apple.coreimage' OR (subsystem BEGINSWITH 'com.apple.coremedia' AND NOT subsystem CONTAINS 'Memory'))))"];
-        // A predicate in /private/var/tmp/houjilog.predicate (one NSPredicate format, from a debug seed) replaces the camera one, and
-        // its events are all kept (info included).
-        NSString *custom = [NSString stringWithContentsOfFile:@"/private/var/tmp/houjilog.predicate" encoding:NSUTF8StringEncoding error:nil];
+        // A predicate in /private/var/db/houjilog.predicate (one NSPredicate format, from a debug seed; /private/var/tmp is emptied at
+        // boot) replaces the camera one, and its events are all kept (info included).
+        NSString *custom = [NSString stringWithContentsOfFile:@"/private/var/db/houjilog.predicate" encoding:NSUTF8StringEncoding error:nil];
         custom = [custom stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         const BOOL customized = custom.length > 0;
         if (customized) {
