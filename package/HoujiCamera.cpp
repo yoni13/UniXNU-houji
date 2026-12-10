@@ -552,10 +552,13 @@ void streamLoop(uint8_t *const va[2], const uint64_t pa[2], uint64_t frameBytes)
         for (unsigned ms = 0; ms < 200 && !(frame = (csid(0x8c) & (1u << 1)) != 0); ++ms) IOSleep(1);
         if (!frame) {
             ++idle; ++gStreamTimeouts;
-            // Recover RDI0 if a transient C-PHY CCIF_VIOLATION (bit 29) halted it.
-            if (csid(0xec) & (1u << 29)) {
+            // Recover WM0/RDI0 if a VFE bus violation (vfe 0x228) or C-PHY CCIF_VIOLATION (csid 0xec bit 29) halted capture.
+            if (vfe(0x228) || (csid(0xec) & (1u << 29))) {
+                vfe(kWm0) = 0u; dsb();
+                vfe(0x22c) = 0xffffffffu; vfe(0x230) = 0xffffffffu; vfe(0x234) = 1u; dsb();
                 csid(0x504) = 0u; csid(0xf4) = 0xffffffffu; csid(0x94) = 2u; csid(0x14) = 1u; dsb();
                 vfe(kWm0 + 0x04) = (uint32_t)(pa[cur] >> 8); dsb();
+                vfe(kWm0) = (1u << 0) | (1u << 16); dsb();
                 csid(0x504) = 1u; csid(0x18) = (1u << 4) | (1u << 20); dsb();
             }
             continue;
@@ -566,7 +569,8 @@ void streamLoop(uint8_t *const va[2], const uint64_t pa[2], uint64_t frameBytes)
         cur ^= 1u;
         vfe(kWm0 + 0x04) = (uint32_t)(pa[cur] >> 8); dsb();
         csid(0x18) = (1u << 4) | (1u << 20); dsb();                  // RUP/AUP: the next frame goes to the other buffer
-        cleanInvalidate(va[done], frameBytes);                       // the client's mapping reads memory, not stale lines
+        // Client maps gBuffers with kIOMapWriteCombineCache (non-cacheable), so no 22 MiB per-frame dc civac is needed.
+        (void)va; (void)frameBytes;
         gStreamLatest = done;
         gStreamSeq = gStreamSeq + 1;
     }
@@ -642,6 +646,7 @@ void captureTele(Rpmh &rpmh) {
         const uint64_t pa = pas[0];
         memset(va, 0, kCaptureBytes);
         cleanInvalidate(va, kCaptureBytes);
+        if (vas[1]) {memset(vas[1], 0, kCaptureBytes); cleanInvalidate(vas[1], kCaptureBytes);}
         // Both streams of the binding's <0x800 0x20> (0x800 and 0x820): which of them the IFE lite writes on is not in any reference.
         const char *why = nullptr;
         const uint16_t streams[2] = {kCameraStream, (uint16_t)(kCameraStream | 0x20)};

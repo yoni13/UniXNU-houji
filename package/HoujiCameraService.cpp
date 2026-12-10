@@ -113,7 +113,7 @@ class HoujiCameraFramesClient : public IOUserClient {
         if (type > 1 || !gBuffers[type]) return kIOReturnBadArgument;
         gBuffers[type]->retain();
         *memory = gBuffers[type];
-        *options = kIOMapReadOnly;
+        *options = kIOMapReadOnly | kIOMapWriteCombineCache;
         return kIOReturnSuccess;
     }
 };
