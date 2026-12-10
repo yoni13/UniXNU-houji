@@ -321,11 +321,13 @@ __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,c
         boot_progress_stage(message);
     }
 }
-// houji gfr (on by default, gfr=0 off): the last frame copied again 150 ms and 1 s after it, while no newer frame came. The Always On flip
+// houji gfr (off by default, gfr=1 on): the last frame copied again 150 ms and 1 s after it, while no newer frame came. The Always On flip
 // book swaps each frame 7 ms after submitting its render (root712: backboardd "rendering update ... swapped surface"), where the display
 // coprocessor would wait for the render; the GPU copy read the surface before the render landed, and the panel kept that black frame for
 // the minute until the next one. A refresh is offered with houji_gpu_refresh_token as its display, which the completion ignores
 // (scripts/unixnu-gop-refresh.patch); a real swap arriving meanwhile takes the CPU copy once.
+// Off by default since the flip book draws its frames itself (adrenometal ...-flipbook-blit.patch): the refreshes did not fix Always On,
+// and a frame arriving while one is in flight takes the 40-50 ms CPU copy, a hitch at the start of an animation.
 extern "C" {char houji_gpu_refresh_token;volatile uint32_t houji_gpu_refresh_stats[3];}   // [0] refreshes accepted, [1] refused, [2] frames remembered
 static IOLock *gOfferLock;
 static IOMemoryDescriptor *gOfferMemory;
@@ -352,7 +354,7 @@ static void gpuRefreshThread(void *,wait_result_t) {
 }
 static void gpuRemember(IOMemoryDescriptor *memory,uint64_t stride,uint32_t width,uint32_t height,uint32_t format) {
     static int enabled=-1;
-    if(enabled<0){unsigned v=1;PE_parse_boot_argn("gfr",&v,sizeof v);enabled=v==1;}
+    if(enabled<0){unsigned v=0;PE_parse_boot_argn("gfr",&v,sizeof v);enabled=v==1;}
     if(!enabled)return;
     if(!gOfferLock) {
         static volatile uint32_t starting;
