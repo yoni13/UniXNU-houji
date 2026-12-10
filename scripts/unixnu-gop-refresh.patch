@@ -1,0 +1,11 @@
+diff --git a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+--- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
++++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+@@ -1363,4 +1363,6 @@ public:
+ OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)
+ extern "C" void native_legacy_direct_snapshot(void) {if(gDirectDisplay)gDirectDisplay->snapshot();}
+ IOService *native_legacy_display_allocate(void) {return new NativeLegacyDisplay;}
+-extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}
++// houji: a refresh copy of the last frame (LegacyDisplayProbe.cpp gfr) completes with this token as its display: no swap to finish.
++extern "C" char houji_gpu_refresh_token;
++extern "C" void native_legacy_gpu_complete(void *display,int status) {if(display && display!=&houji_gpu_refresh_token)static_cast<NativeLegacyDisplay *>(display)->gpuComplete(status);}

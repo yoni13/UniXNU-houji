@@ -321,8 +321,59 @@ __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,c
         boot_progress_stage(message);
     }
 }
+// houji gfr (on by default, gfr=0 off): the last frame copied again 150 ms and 1 s after it, while no newer frame came. The Always On flip
+// book swaps each frame 7 ms after submitting its render (root712: backboardd "rendering update ... swapped surface"), where the display
+// coprocessor would wait for the render; the GPU copy read the surface before the render landed, and the panel kept that black frame for
+// the minute until the next one. A refresh is offered with houji_gpu_refresh_token as its display, which the completion ignores
+// (scripts/unixnu-gop-refresh.patch); a real swap arriving meanwhile takes the CPU copy once.
+extern "C" {char houji_gpu_refresh_token;volatile uint32_t houji_gpu_refresh_stats[3];}   // [0] refreshes accepted, [1] refused, [2] frames remembered
+static IOLock *gOfferLock;
+static IOMemoryDescriptor *gOfferMemory;
+static uint64_t gOfferStride,gOfferAt;
+static uint32_t gOfferWidth,gOfferHeight,gOfferFormat,gOfferRefreshes;
+static void gpuRefreshThread(void *,wait_result_t) {
+    for(;;) {
+        IOSleep(50);
+        IOMemoryDescriptor *memory=nullptr;uint64_t stride=0;uint32_t width=0,height=0,format=0;
+        IOLockLock(gOfferLock);
+        if(gOfferMemory) {
+            uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-gOfferAt,&ns);
+            if(ns>=(gOfferRefreshes?1000000000ull:150000000ull)) {
+                memory=gOfferMemory;memory->retain();stride=gOfferStride;width=gOfferWidth;height=gOfferHeight;format=gOfferFormat;
+                if(++gOfferRefreshes>=2){gOfferMemory->release();gOfferMemory=nullptr;}
+            }
+        }
+        IOLockUnlock(gOfferLock);
+        if(!memory)continue;
+        const bool ok=gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter,&houji_gpu_refresh_token,memory,stride,width,height,format);
+        houji_gpu_refresh_stats[ok?0:1]=houji_gpu_refresh_stats[ok?0:1]+1;
+        memory->release();
+    }
+}
+static void gpuRemember(IOMemoryDescriptor *memory,uint64_t stride,uint32_t width,uint32_t height,uint32_t format) {
+    static int enabled=-1;
+    if(enabled<0){unsigned v=1;PE_parse_boot_argn("gfr",&v,sizeof v);enabled=v==1;}
+    if(!enabled)return;
+    if(!gOfferLock) {
+        static volatile uint32_t starting;
+        if(!__sync_bool_compare_and_swap(&starting,0,1))return;
+        IOLock *lock=IOLockAlloc();if(!lock)return;
+        gOfferLock=lock;
+        thread_t t=nullptr;if(kernel_thread_start(gpuRefreshThread,nullptr,&t)==KERN_SUCCESS)thread_deallocate(t);
+    }
+    memory->retain();
+    IOLockLock(gOfferLock);
+    IOMemoryDescriptor *old=gOfferMemory;
+    gOfferMemory=memory;gOfferStride=stride;gOfferWidth=width;gOfferHeight=height;gOfferFormat=format;
+    gOfferAt=mach_absolute_time();gOfferRefreshes=0;
+    IOLockUnlock(gOfferLock);
+    if(old)old->release();
+    houji_gpu_refresh_stats[2]=houji_gpu_refresh_stats[2]+1;
+}
 bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *memory,uint64_t stride,uint32_t width,uint32_t height,uint32_t format) {
-    return gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter,display,memory,stride,width,height,format);
+    const bool ok=gpuHandoffPresenter && native_gop_gpu_offer(gpuHandoffPresenter,display,memory,stride,width,height,format);
+    if(ok && memory)gpuRemember(memory,stride,width,height,format);
+    return ok;
 }
 void native_legacy_gpu_fallback_observed(int status) {
     native_legacy_gpu_last_status=(uint32_t)status;native_legacy_gpu_fallbacks=native_legacy_gpu_fallbacks+1;
@@ -845,6 +896,7 @@ extern "C" void houji_screen_command(const char *what) {
         const volatile int32_t *s=houji_screen_stats;
         IOLog("HOUJI SCREEN STATE: stage %d on %d level %d sent %d failed %d cause %d ios-requests %d panel-level %d requested %d powered %d blanks %d mode %d frames %u\n",
               s[0],s[1],s[2],s[3],s[4],s[5],s[6],s[7],s[8],s[9],s[10],s[11],gFrameSeq);
+        IOLog("HOUJI SCREEN REFRESH: accepted %u refused %u remembered %u\n",houji_gpu_refresh_stats[0],houji_gpu_refresh_stats[1],houji_gpu_refresh_stats[2]);
         if(gDsi)IOLog("HOUJI SCREEN DSI: ctrl %08x status %08x cmd-mode %08x int %08x dma-ctrl %08x\n",dsiRead(nullptr,4),dsiRead(nullptr,8),
                       dsiRead(nullptr,0x15c),dsiRead(nullptr,0x110),dsiRead(nullptr,0x3c));
     }
