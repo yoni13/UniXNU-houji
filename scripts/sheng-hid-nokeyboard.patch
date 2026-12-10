@@ -1,0 +1,18 @@
+--- a/NativeHidInput.cpp
++++ b/NativeHidInput.cpp
+@@ -430,7 +430,14 @@ public:
+         if(touchOnly){size=sizeof(touchDescriptor);memcpy(combined,touchDescriptor,size);}
+         else if(buttonsOnly){size=sizeof(buttonsDescriptor);memcpy(combined,buttonsDescriptor,size);}
+         else{
+-            size=sizeof(descriptor);memcpy(combined,descriptor,size);
++            // houji hkb (off unless hkb=1): without it the device carries no keyboard collection, only the Consumer buttons (report 2,
++            // as buttonsDescriptor). With the keyboard, iOS listed it as a connected hardware keyboard (BKSHIDKeyboardDevice,
++            // transport Virtual): the on-screen keyboard was left out or drawn empty and its keys did not reach the text (root730/731).
++            // hkb=1 keeps it for the console's "type".
++            static int keyboard=-1;
++            if(keyboard<0){unsigned v=0;PE_parse_boot_argn("hkb",&v,sizeof(v));keyboard=v==1;}
++            if(keyboard){size=sizeof(descriptor);memcpy(combined,descriptor,size);}
++            else{size=sizeof(buttonsDescriptor);memcpy(combined,buttonsDescriptor,size);}
+             // Default: one device, keyboard collection first, digitizer second (the arrangement whose event driver
+             // and user client attach on hardware); the separate digitizer device is the opt-in sheng-touch-split.
+             if(touchEnabled){memcpy(combined+size,touchDescriptor,sizeof(touchDescriptor));size+=sizeof(touchDescriptor);}
