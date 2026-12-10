@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8572,5 +8572,45 @@ static void
+@@ -8572,5 +8572,46 @@ static void
  native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
  {
 +	/* iOS 27 consumes a precompiled launchd dictionary.  With an independent,
