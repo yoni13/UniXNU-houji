@@ -2064,7 +2064,7 @@ void gpuDcvsThread(void *, wait_result_t) {
             touchEnd = t + boostAbs;
         }
         if (t < touchEnd) {
-            const unsigned touch = gGpuOppStock ? gpuLevelFor(680) : top;
+            const unsigned touch = gGpuOppStock ? gpuLevelFor(gpuTemp < 720 ? 834 : 680) : top;
             if (want < touch) {want = touch;reason = 5;}
         }
         else if (t < wakeEnd) {

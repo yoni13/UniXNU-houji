@@ -58,6 +58,7 @@ unsigned gMaxPct = 70;
 uint64_t gLastIdle[8], gLastTime;
 unsigned gLoad[kDomains];   // permille: the busiest started core of the domain over the last period
 volatile unsigned gLevel, gHottest, gStarted;
+int gSmoothHottest = -1000;
 bool gInteractive;
 bool gStock, gEmergency, gSkinFallbackLogged;
 unsigned gBatteryMode, gStockState[kDomains], gStockCaps[kDomains];
@@ -176,8 +177,8 @@ void updateStockCaps(int hottest) {
         gStockState[id] = stockState(kStockByDomain[id], gStockState[id], gSkinDeci);
 }
 
-void apply(unsigned level, int hottest, bool framing, bool touching) {
-    const bool burstLift = gInteractive && (touching || framing) && !gEmergency && hottest > -1000 && hottest < 680;
+void apply(unsigned level, int smoothHottest, bool framing, bool touching) {
+    const bool burstLift = gInteractive && (touching || framing) && !gEmergency && smoothHottest > -1000 && smoothHottest < 700;
     for (unsigned id = 0; id < kDomains; id++) {
         Domain &w = d[id];
         if (!w.ok || w.bad) continue;
@@ -237,9 +238,16 @@ void worker(void *, wait_result_t) {
     }
     for (;;) {
         const int hottest = houji_thermal_hottest();
+        if (hottest > -1000) {
+            if (gSmoothHottest <= -1000) gSmoothHottest = hottest;
+            else gSmoothHottest = (gSmoothHottest * 7 + hottest + 4) / 8;
+        }
+        const int smooth = gSmoothHottest;
         // Without a reading, hold level 2 (big cores at half), as the iOS 16 governor did.
-        const unsigned level = hottest > -1000 ? nextLevel(gLevel, hottest) : (gLevel < 2 ? 2 : gLevel);
-        if (level != gLevel) IOLog("HOUJI CPU DVFS: thermal level %u -> %u at %d.%d C\n", gLevel, level, hottest / 10, hottest % 10);
+        // Use EMA-smoothed hottest for level transitions so 20 ms single-sensor spikes do not thrash level 1 <-> 2.
+        const unsigned level = smooth > -1000 ? nextLevel(gLevel, smooth) : (gLevel < 2 ? 2 : gLevel);
+        if (level != gLevel) IOLog("HOUJI CPU DVFS: thermal level %u -> %u at %d.%d C (raw %d.%d C)\n",
+                                   gLevel, level, smooth / 10, smooth % 10, hottest / 10, hottest % 10);
         gLevel = level; gHottest = (unsigned)hottest;
         if (gStock) {
             gEmergency = hottest >= 750;
@@ -286,12 +294,12 @@ void worker(void *, wait_result_t) {
                 if (init(id)) IOLog("HOUJI CPU DVFS: domain=%u validated after its cluster started\n", id);
             }
         }
-        apply(level, hottest, framing, touching);
+        apply(level, smooth, framing, touching);
         {
             uint32_t top = 0;
             for (unsigned id = 1; id < kDomains; id++)
                 if (d[id].ok && d[id].khz[d[id].cur] > top) top = d[id].khz[d[id].cur];
-            houji_cpu_l3_follow((framing || touching) && hottest > -1000 && hottest < 660, top);
+            houji_cpu_l3_follow((framing || touching) && smooth > -1000 && smooth < 680, top);
         }
         if (++ticks % reportTicks == 0) {   // every 5 s
             uint32_t req[kDomains], state[kDomains];
