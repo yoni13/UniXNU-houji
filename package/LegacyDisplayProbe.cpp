@@ -644,15 +644,19 @@ static void displayReport(void *, wait_result_t) {
         if (strcmp(now, last)) {strlcpy(last, now, sizeof last); IOLog("HOUJI DISPLAY: %s\n", now);}
     }
 }
-// houji aod (off by default, aod=1 on) / apt (off by default, apt=1 on): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
+// houji aod (on by default, aod=0 off) / apt (off by default, apt=1 on): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
 // aod=1 "always-on-time" (DeviceSupportsAlwaysOnTime, which Display & Brightness tests for its Always On row) and "always-on-device"
-// (DeviceSupportsAlwaysOnDisplay) — off by default because every lock then crashed backboardd: QuartzCore's Always On flip book asserts
+// (DeviceSupportsAlwaysOnDisplay). Without the FrameInfo reports every lock crashed backboardd: QuartzCore's Always On flip book asserts
 // display_iomfb()->frame_info_enabled() in CA::WindowServer::IOMFBFlipBook::swap_frame (windowserver-iomfb-flipbook.cpp:232; root708,
-// 3 of 3 power-key locks), SpringBoard was restarted and the lock screen came back lit; apt=1 "supports-apt" (SupportsPerseus: the adaptive refresh panel, ProMotion — off by default because
+// 3 of 3 power-key locks), SpringBoard was restarted and the lock screen came back lit; aod=1 therefore turns them on (below); apt=1 "supports-apt" (SupportsPerseus: the adaptive refresh panel, ProMotion — off by default because
 // APT down-throttles UI animations to 48/60 Hz on the GOP framebuffer: root702 apt=0 lifted launch <=9 ms frames from 2-14% to 64-67%).
+extern "C" volatile int native_legacy_frameinfo_override;   // NativeLegacyDisplay.cpp: -1 follows fb-frameinfo
 static void houjiDisplayNode() {
-    unsigned aod=0,apt=0;
+    unsigned aod=1,apt=0;
     PE_parse_boot_argn("aod",&aod,sizeof aod);PE_parse_boot_argn("apt",&apt,sizeof apt);
+    // The flip book needs the FrameInfo keys and their reports (fb-frameinfo=2, NativeLegacyDisplay.cpp; level 1 advertises the keys but
+    // sends nothing, and the render server then never drew past the boot logo, root710): with aod=1 that level unless fb-frameinfo is given.
+    {unsigned fi=0;if(aod==1 && !PE_parse_boot_argn("fb-frameinfo",&fi,sizeof fi) && native_legacy_frameinfo_override<0)native_legacy_frameinfo_override=2;}
     if(aod!=1 && apt!=1)return;
     IORegistryEntry *armio=IORegistryEntry::fromPath("/arm-io",gIODTPlane);
     if(!armio){IOLog("HOUJI AOD: no /arm-io\n");return;}
@@ -814,7 +818,7 @@ void screenPost(uint32_t req) {
 static void houjiScreenStart() {
     unsigned mode=1;PE_parse_boot_argn("scr",&mode,sizeof mode);
     unsigned sleepIn=0;PE_parse_boot_argn("psl",&sleepIn,sizeof sleepIn);
-    gScreenSleepIn=sleepIn==1;sst[11]=(int32_t)mode;
+    gScreenSleepIn=sleepIn==1;sst[11]=(int32_t)mode;sst[1]=1;
     if(!mode || gScreenLock || !(gScreenLock=IOLockAlloc()))return;
     thread_t t=nullptr;
     if(kernel_thread_start(screenThread,nullptr,&t)==KERN_SUCCESS)thread_deallocate(t);

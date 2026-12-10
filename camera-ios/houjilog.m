@@ -67,6 +67,15 @@ int main(void) {
             @"(process == 'Camera') OR "
             @"(process == 'cameracaptured' AND (subsystem BEGINSWITH 'com.apple.cameracapture' OR subsystem BEGINSWITH 'com.apple.cmio' "
             @"OR subsystem BEGINSWITH 'com.apple.CoreMediaIO' OR subsystem BEGINSWITH 'com.apple.coreimage' OR (subsystem BEGINSWITH 'com.apple.coremedia' AND NOT subsystem CONTAINS 'Memory'))))"];
+        // A predicate in /private/var/tmp/houjilog.predicate (one NSPredicate format, from a debug seed) replaces the camera one, and
+        // its events are all kept (info included).
+        NSString *custom = [NSString stringWithContentsOfFile:@"/private/var/tmp/houjilog.predicate" encoding:NSUTF8StringEncoding error:nil];
+        custom = [custom stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        const BOOL customized = custom.length > 0;
+        if (customized) {
+            @try { predicate = [NSPredicate predicateWithFormat:custom]; put([NSString stringWithFormat:@"predicate: %@", custom]); }
+            @catch (NSException *e) { put([NSString stringWithFormat:@"custom predicate refused: %@", e.reason]); }
+        }
         __block id stream = nil;
         [[storeClass liveLocalStore] prepareWithCompletionHandler:^(id source, NSError *error) {
             if (!source) { put([NSString stringWithFormat:@"prepare failed: %@", error]); exit(1); }
@@ -79,6 +88,12 @@ int main(void) {
                 // 1 MiB before its first crash, and the console fetches the file slowly while the service runs the phone hot. The test
                 // client's CFPrefs and CFBundle debug lines are filtered out by the predicate (they made diagnosticd drop 756 events).
                 NSString *message = [event composedMessage] ?: @"";
+                if (customized) {
+                    if (message.length > 400) message = [message substringToIndex:400];
+                    put([NSString stringWithFormat:@"%@[%d] %u %@:%@ %@", [event process], [event processIdentifier], [event logType],
+                         [event subsystem] ?: @"-", [event category] ?: @"-", message]);
+                    return;
+                }
                 // Its info lines about the capture session and its graph are kept too (what a -16401 session failure comes from).
                 // cmio lines (the extension stream's start and stop) at every level but debug.
                 BOOL keepInfo = [[event subsystem] hasPrefix:@"com.apple.cmio"];
