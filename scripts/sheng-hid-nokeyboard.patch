@@ -5,12 +5,12 @@
          else if(buttonsOnly){size=sizeof(buttonsDescriptor);memcpy(combined,buttonsDescriptor,size);}
          else{
 -            size=sizeof(descriptor);memcpy(combined,descriptor,size);
-+            // houji hkb (off unless hkb=1): without it the device carries no keyboard collection, only the Consumer buttons (report 2,
-+            // as buttonsDescriptor). With the keyboard, iOS listed it as a connected hardware keyboard (BKSHIDKeyboardDevice,
-+            // transport Virtual): the on-screen keyboard was left out or drawn empty and its keys did not reach the text (root730/731).
-+            // hkb=1 keeps it for the console's "type".
++            // houji hkb=0: the device carries no keyboard collection, only the Consumer buttons (report 2, as buttonsDescriptor).
++            // iOS lists the keyboard as a connected hardware keyboard (BKSHIDKeyboardDevice, transport Virtual), but the on-screen
++            // keyboard still shows and types (root735); without it the power key no longer locks (root732, root734). The keys that did
++            // not type were the dictation availability loop (board.toml text fixup), not this device.
 +            static int keyboard=-1;
-+            if(keyboard<0){unsigned v=0;PE_parse_boot_argn("hkb",&v,sizeof(v));keyboard=v==1;}
++            if(keyboard<0){unsigned v=1;PE_parse_boot_argn("hkb",&v,sizeof(v));keyboard=v!=0;}
 +            if(keyboard){size=sizeof(descriptor);memcpy(combined,descriptor,size);}
 +            else{size=sizeof(buttonsDescriptor);memcpy(combined,buttonsDescriptor,size);}
              // Default: one device, keyboard collection first, digitizer second (the arrangement whose event driver
