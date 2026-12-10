@@ -1,0 +1,22 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -487,6 +487,18 @@ static id deviceForPort(unsigned port) {
+                     if (*answer == 1) *answer = 0;
+                 }
+             }
++        // houji (24B156, on unless ccpw=1): in cameracaptured, CMCapture's PrewarmThreadSafeSBPs (0x1b092a048, called at the end of
++        // FigCapturePreloadShaders' block whatever preload_shaders_mask says) returns at once. It compiles the still-image processors'
++        // Metal pipelines for every mode in CameraSetup.plist (NRF denoise, fusion, bilateral grid...), which this phone's camera never
++        // runs, and its sandbox keeps the shader cache only in the boot-emptied temporary directory: a core for about two minutes after
++        // every boot (root720-726). What a capture does use is compiled when it is first drawn.
++        if (!bootArgSet("ccpw=1") && !strcmp(getprogname(), "cameracaptured")) {
++            void *quartz = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY | RTLD_LOCAL);
++            if (void *qc = quartz ? dlsym(quartz, "CARenderServerStart") : nullptr) {
++                const uintptr_t at = (uintptr_t)ptrauth_strip(qc, ptrauth_key_function_pointer);
++                if (!((at ^ 0x1845ce544) & 0x3fff)) (void)patchCodeWord(0x1b092a048 + (at - 0x1845ce544), 0xd503237f, 0xd65f03c0);
++            }
++        }
+         if (!nativeIsRenderServer()) return device = clientDevice(port);
+ #endif
+         // The discovery releases the accelerator port when it is done; the monitor and the scanout client keep using it.
