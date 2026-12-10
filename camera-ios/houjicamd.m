@@ -118,7 +118,7 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
     volatile BOOL _streaming;
     uint16_t _sxs[kWidth];
     uint8_t _gamma[1025];
-    float _gain, _rGain, _bGain;
+    float _gain, _rGain, _bGain, _lastCropZoom;
     uint8_t _lutR[256], _lutG[256], _lutB[256];
 }
 - (instancetype)init {
@@ -218,12 +218,12 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
     if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames open: 0x%x", kr); _connect = 0; return; }
     uint64_t in[7] = {cfg->cell, cfg->width, cfg->height, cfg->stride, cfg->i2cAddr, cfg->flags, cfg->settle};
     uint64_t out[4] = {}; uint32_t n = 4;
-    // Retry on kIOReturnBusy (0xe00002d5): previous stopStream may still be finishing capture/powerDown (~0.2-2.5 s).
-    for (int attempt = 0; attempt < 80; ++attempt) {
+    // Retry on kIOReturnBusy (0xe00002d5): previous stopStream may still be finishing teardown.
+    for (int attempt = 0; attempt < 200; ++attempt) {
         n = 4;
         kr = IOConnectCallScalarMethod(_connect, 4, in, 7, out, &n);
         if (kr != (kern_return_t)0xe00002d5) break;
-        usleep(50000);
+        usleep(5000);
     }
     if (kr != KERN_SUCCESS) { logf_("HoujiCameraFrames start cell %u (%s): 0x%x", cell, cfg->name, kr); IOServiceClose(_connect); _connect = 0; return; }
     _rawWidth = out[0]; _rawHeight = out[1]; _rawPitch = out[2];
@@ -238,6 +238,7 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
     _lastSeq = 0;
     _overruns = 0;
     _gain = 0.0f;
+    _lastCropZoom = 0.0f;
     const uint64_t left = 16, usableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
     for (unsigned x = 0; x < kWidth; ++x) _sxs[x] = (uint16_t)((left + x * usableW / kWidth) & ~1u);
     logf_("stream[%s] started cell %u (%s) %llux%llu pitch %llu", _isFront ? "front" : "back",
@@ -284,8 +285,19 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
     _lastSeq = seq0;
     const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const uint8_t *raw = (const uint8_t *)_raw[st[1]];
-    // Native 4:3 crop from 4:3 sensor, trimming 16 edge columns on each side.
-    const uint64_t left = 16, usableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
+    // Native 4:3 crop with real-time digital zoom between physical lenses (0.6x UW, 1.0x Wide, 2.0x Tele).
+    const float baseZoom = _isFront ? 1.0f : (_activeCell == 2 ? 0.6f : (_activeCell == 3 ? 2.0f : 1.0f));
+    float relZoom = _isFront ? 1.0f : (readRequestedZoom() / baseZoom);
+    if (relZoom < 1.0f) relZoom = 1.0f;
+    if (relZoom > 4.0f) relZoom = 4.0f;
+    const uint64_t baseUsableW = _rawWidth > 32 ? (_rawWidth - 32) : _rawWidth;
+    uint64_t usableW = ((uint64_t)((float)baseUsableW / relZoom)) & ~3ull;
+    if (usableW < 640) usableW = 640;
+    const uint64_t left = ((_rawWidth - usableW) / 2) & ~1ull;
+    if (fabsf(relZoom - _lastCropZoom) > 0.005f) {
+        _lastCropZoom = relZoom;
+        for (unsigned x = 0; x < kWidth; ++x) _sxs[x] = (uint16_t)((left + x * usableW / kWidth) & ~1u);
+    }
     uint64_t rows = usableW * kHeight / kWidth;
     if (rows > _rawHeight) rows = _rawHeight;
     const uint64_t top = ((_rawHeight - rows) / 2) & ~1ull;
@@ -459,22 +471,24 @@ enum { kWidth = 1280, kHeight = 960, kFps = 30 };
     _streaming = YES;
     _wideFailed = NO;
     unsigned cell = [self desiredCell];
-    dispatch_sync(_queue, ^{ [self openCameraCell:cell]; });
     __weak HCStreamSource *weakSelf = self;
-    if (_connect) {
-        dispatch_async(_queue, ^{
+    dispatch_async(_queue, ^{
+        HCStreamSource *strong = weakSelf;
+        if (!strong || !strong->_streaming) return;
+        [strong openCameraCell:cell];
+        if (strong->_connect) {
             while (1) {
-                HCStreamSource *strong = weakSelf;
-                if (!strong || !strong->_streaming) break;
-                @autoreleasepool { [strong emit]; }
+                HCStreamSource *s = weakSelf;
+                if (!s || !s->_streaming) break;
+                @autoreleasepool { [s emit]; }
             }
-        });
-    } else {
-        _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
-        dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / kFps, NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(_timer, ^{ [weakSelf emit]; });
-        dispatch_resume(_timer);
-    }
+        } else {
+            strong->_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, strong->_queue);
+            dispatch_source_set_timer(strong->_timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / kFps, NSEC_PER_MSEC);
+            dispatch_source_set_event_handler(strong->_timer, ^{ [weakSelf emit]; });
+            dispatch_resume(strong->_timer);
+        }
+    });
     return YES;
 }
 - (BOOL)stopStreamAndReturnError:(NSError **)outError {

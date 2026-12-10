@@ -58,8 +58,8 @@ void pinGpio(unsigned pin, bool output, int level) {
     dsb();
 }
 
-// ---- I2C by hand, about 100 kHz ----
-void half() {IODelay(5);}
+// ---- I2C by hand, Fast-Mode (~400-500 kHz; sclRelease honors slave clock stretching) ----
+void half() {IODelay(1);}
 void sdaLow() {pinIo(kSda) = 0; setCfg(kSda, (1u << 9) | (1u << 6)); dsb();}
 void sdaRelease() {setCfg(kSda, 1u << 6); dsb();}
 void sclLow() {pinIo(kScl) = 0; setCfg(kScl, (1u << 9) | (1u << 6)); dsb();}
@@ -217,8 +217,8 @@ Powered powerUp(Rpmh &rpmh, unsigned cell) {
     cs[2] = (int32_t)*cbcr;
     setCfg(c.mclkPin, (1u << 2) | (1u << 6)); dsb();   // function 1, 4 mA
     // reset: low, then released after the clock runs
-    pinGpio(c.reset, true, 0); IOSleep(5);
-    pinGpio(c.reset, true, 1); IOSleep(20);
+    pinGpio(c.reset, true, 0); IOSleep(2);
+    pinGpio(c.reset, true, 1); IOSleep(8);
     // the bus: both lines released, a scan, then the ID registers of whatever answered
     pinGpio(kSda, false, -1); pinGpio(kScl, false, -1);
     IOSleep(1);
@@ -689,13 +689,21 @@ void captureTele(Rpmh &rpmh) {
         // (top_debug 0x5c-0x6c; RDI 0's state is 0x68 bits 3:0), top IRQ masks 0x24/0x28 and bus IRQ mask 0x218 all set (status
         // latches; no interrupt is routed), WM 0 debug_status_cfg 0x484.
         vfe(0x40) |= 1u; vfe(0x74) = 3u; vfe(0x24) = 0xffffffffu; vfe(0x28) = 0xffffffffu; vfe(0x218) = 0xffffffffu; vfe(kWm0 + 0x84) = 1u; dsb();
-        dumpRegs("vfe-before", gVfeLite0, 0x0, 0x80);
+        if (!streamMd) dumpRegs("vfe-before", gVfeLite0, 0x0, 0x80);
         unsigned failed = 0;
         sensorProgramCell(cell, cfg.i2cAddr, failed, !streamMd);
         r[0] = 18;
         write16(cfg.i2cAddr, 0x0100, 0x01, 1);
-        if (streamMd) {gStreamStarted = gStreamStarted + 1; streamLoop(vas, pas, cfg.stride * cfg.height);}
-        const bool done = streamMd ? gStreamSeq != 0 : waitBits(&csid(0x8c), 1u << 1, true, 500000);
+        if (streamMd) {
+            gStreamStarted = gStreamStarted + 1;
+            streamLoop(vas, pas, cfg.stride * cfg.height);
+            write16(cfg.i2cAddr, 0x0100, 0x00, 1);
+            IOSleep(10);
+            csidStop(); csiphy1Down(); vfe(kWm0) = 0u; dsb();
+            r[0] = 20;
+            break;
+        }
+        const bool done = waitBits(&csid(0x8c), 1u << 1, true, 500000);
         const bool rup = csid(0xec) & (1u << 23);
         const int frames = read16(cfg.i2cAddr, 0x0005);
         IOLog("HOUJI CAMERA RX: pkts %08x ecc %08x crc %08x unmap %08x %08x short %08x %08x long %08x %08x rdi %08x top %08x, cphy hdr %08x lanes %02x %02x %02x, fm %08x %08x %08x camif %08x %08x\n",
