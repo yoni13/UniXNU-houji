@@ -62,7 +62,10 @@ bool gInteractive;
 bool gStock, gEmergency, gSkinFallbackLogged;
 unsigned gBatteryMode, gStockState[kDomains], gStockCaps[kDomains];
 int gSkinOffsetC, gSkinDeci;
-unsigned gSampleMs = 200, gFramePct = 45, gTouchPct = 65, gTouchMs = 300;
+unsigned gSampleMs = 200, gFramePct = 65, gTouchPct = 85, gTouchMs = 800;
+// Interactive burst ceiling (kHz) when touching or drawing frames and die temp < 68 C: prevents the sustained skin-temperature table
+// from crushing short app-launch / UI-animation bursts down to 1.25 GHz on a warm phone while keeping idle/sustained thermals cool.
+constexpr uint32_t kInteractiveBurstKhz[kDomains] = {2035200, 2630400, 3052800, 2630400};
 // Opt-in (boot argument p7c=MHz or console "dvfs set p7cap MHz", 0 off): the prime core's (cpu7, EPSS domain kPrime = 2) cap while
 // the stock policy is at its first thermal step (kStockCpu7 {250, 2630400}: from 25.0 C skin, so at room temperature always), up to
 // the domain's own cap (kCaps, 3052.8 MHz). The hotter steps and the emergency cut still apply. (Until 2026-11 this and p7pin acted on
@@ -139,7 +142,7 @@ unsigned nextLevel(unsigned cur, int hottest) {
     unsigned want = 0;
     while (want + 1 < kLevels && hottest >= kTrigger[want + 1]) ++want;
     if (want >= cur) return want;
-    if (hottest < kTrigger[cur] - 30) return cur - 1;
+    if (hottest < kTrigger[cur] - 40) return cur - 1;
     return cur;
 }
 
@@ -173,7 +176,8 @@ void updateStockCaps(int hottest) {
         gStockState[id] = stockState(kStockByDomain[id], gStockState[id], gSkinDeci);
 }
 
-void apply(unsigned level, bool framing, bool touching) {
+void apply(unsigned level, int hottest, bool framing, bool touching) {
+    const bool burstLift = gInteractive && (touching || framing) && !gEmergency && hottest > -1000 && hottest < 680;
     for (unsigned id = 0; id < kDomains; id++) {
         Domain &w = d[id];
         if (!w.ok || w.bad) continue;
@@ -183,8 +187,10 @@ void apply(unsigned level, bool framing, bool touching) {
         if (gStock) {
             const StockTable &table = kStockByDomain[id];
             if (gStockState[id]) {
-                const uint32_t stepKhz = table.step[gStockState[id] - 1].khz;
-                const unsigned stockCap = khzCapIndex(w, id == kPrime && gStockState[id] == 1 && gP7CapKhz > stepKhz ? gP7CapKhz : stepKhz);
+                uint32_t stepKhz = table.step[gStockState[id] - 1].khz;
+                if (id == kPrime && gStockState[id] == 1 && gP7CapKhz > stepKhz) stepKhz = gP7CapKhz;
+                if (burstLift && kInteractiveBurstKhz[id] > stepKhz) stepKhz = kInteractiveBurstKhz[id];
+                const unsigned stockCap = khzCapIndex(w, stepKhz);
                 if (stockCap < cap) cap = stockCap;
             }
             if (gEmergency) cap = 0;
@@ -280,12 +286,12 @@ void worker(void *, wait_result_t) {
                 if (init(id)) IOLog("HOUJI CPU DVFS: domain=%u validated after its cluster started\n", id);
             }
         }
-        apply(level, framing, touching);
+        apply(level, hottest, framing, touching);
         {
             uint32_t top = 0;
             for (unsigned id = 1; id < kDomains; id++)
                 if (d[id].ok && d[id].khz[d[id].cur] > top) top = d[id].khz[d[id].cur];
-            houji_cpu_l3_follow(framing || touching, top);
+            houji_cpu_l3_follow((framing || touching) && hottest > -1000 && hottest < 660, top);
         }
         if (++ticks % reportTicks == 0) {   // every 5 s
             uint32_t req[kDomains], state[kDomains];
@@ -334,18 +340,18 @@ extern "C" void houji_cpu_dvfs_start(void) {
     if (PE_parse_boot_argn("houji_cpu_max_pct", &pct, sizeof(pct)) && pct >= 10 && pct <= 100) gMaxPct = pct;
     unsigned interactive = 0;
     if (PE_parse_boot_argn("houji_cpu_interactive", &interactive, sizeof(interactive)) && interactive) {
-        gInteractive = true; gSampleMs = 40;
+        gInteractive = true; gSampleMs = 20; gLoadSum = true;
         unsigned value = 0;
         if (PE_parse_boot_argn("houji_cpu_sample_ms", &value, sizeof(value)) && value >= 10 && value <= 1000) gSampleMs = value;
         if (PE_parse_boot_argn("houji_cpu_frame_pct", &value, sizeof(value)) && value <= 100) gFramePct = value;
         if (PE_parse_boot_argn("houji_cpu_touch_pct", &value, sizeof(value)) && value <= 100) gTouchPct = value;
         if (PE_parse_boot_argn("p7c", &value, sizeof(value)) && value <= 3149) gP7CapKhz = value * 1000;
         if (PE_parse_boot_argn("houji_cpu_touch_ms", &value, sizeof(value)) && value >= 50 && value <= 1500) gTouchMs = value;
-        if (PE_parse_boot_argn("houji_cpu_load_sum", &value, sizeof(value)) && value) gLoadSum = true;
+        if (PE_parse_boot_argn("houji_cpu_load_sum", &value, sizeof(value))) gLoadSum = value != 0;
         if (gFramePct > gMaxPct) gFramePct = gMaxPct;
         if (gTouchPct > gMaxPct) gTouchPct = gMaxPct;
-        IOLog("HOUJI CPU DVFS: interactive sample %u ms frame %u%% touch %u%%/%u ms (max %u%%; thermal caps override floors)\n",
-              gSampleMs, gFramePct, gTouchPct, gTouchMs, gMaxPct);
+        IOLog("HOUJI CPU DVFS: interactive sample %u ms frame %u%% touch %u%%/%u ms loadsum %u (max %u%%; thermal caps override floors)\n",
+              gSampleMs, gFramePct, gTouchPct, gTouchMs, gLoadSum ? 1u : 0u, gMaxPct);
     }
     unsigned first = gStock ? 70 : 0, configuredFirst = 0;
     // htc=N: houji_thermal_trigger_c=N in 7 bytes instead of 27 (the long name wins when both are given).
@@ -371,12 +377,13 @@ extern "C" void houji_cpu_dvfs_start(void) {
     }
     if (!usable) return;
     gLevel = gStock ? 0 : 2;
+    int initHottest = -1000;
     if (gStock) {
-        const int hottest = houji_thermal_hottest();
-        gEmergency = hottest >= 750;
-        updateStockCaps(hottest);
+        initHottest = houji_thermal_hottest();
+        gEmergency = initHottest >= 750;
+        updateStockCaps(initHottest);
     }
-    apply(gLevel, false, false);
+    apply(gLevel, initHottest, false, false);
     if (gStock) IOLog("HOUJI CPU DVFS: started, policy stock, max %u%%, initial level 0\n", gMaxPct);
     else IOLog("HOUJI CPU DVFS: started, max %u%%, initial level 2\n", gMaxPct);
     thread_t t = nullptr;
@@ -501,9 +508,9 @@ extern "C" void houji_cpu_l3(int op, unsigned value) {
           khz[5], khz[6], khz[7], khz[8], khz[9], khz[10], khz[11], khz[12], khz[13], khz[14], khz[15], khz[16], khz[17], khz[18], khz[19]);
 }
 
-// Boot argument houji_l3=0|1|2 (houji_cpu_l3_follow); default 0 (leave L3 alone for cooler thermals).
+// Boot argument houji_l3=0|1|2 (houji_cpu_l3_follow); default 1 (follow CPU, top 2035 MHz during interactive bursts < 66 C).
 unsigned houji_l3_mode_arg(void) {
-    unsigned mode = 0;
+    unsigned mode = 1;
     PE_parse_boot_argn("houji_l3", &mode, sizeof(mode));
     if (mode <= 2) gL3Mode = mode;
     if (gL3Mode) IOLog("HOUJI L3: mode %u\n", gL3Mode);
