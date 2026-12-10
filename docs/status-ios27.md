@@ -257,11 +257,16 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
             `rampToVideoZoomFactor:withRampType:rate:duration:commandID:`, `rampToVideoZoomFactor:withTuning:commandID:`) and
             `BWZoomCommandHandler`, publishing requested zoom via sandbox-safe `<notify.h>` (`org.unixnu.houjicam.zoom`). `Camera.app`
             switches `2× (cell 3) ↔ 1× (cell 2)` in **~102 ms** and Back ↔ Front (`cell 1`) in **~158 ms** with zero synthetic bars.
-        - **Cell 0 (`wide`, OVX9000, CSIPHY 5, 3-trio C-PHY) — SOLVED (`59ce1eb`, `root678`–`root680`, `leanlc169`):**
-          - Enabling **`EPD_MODE` (`BIT(8)` = `0x101`)** in `CSI2_RX_CFG1` (`0x204`) for C-PHY completely eliminated `ERROR_CPHY_EOT_RECEPTION`
+        - **Cell 0 (`wide`, OVX9000, CSIPHY 5, 3-trio C-PHY) — SOLVED (`59ce1eb`–`8377008`, `root678`–`root691`, `leanlc171`):**
+          - Enabling **`EPD_MODE` (`BIT(8)` = `0x101`)** in `CSI2_RX_CFG1` (`0x204`) for C-PHY eliminated `ERROR_CPHY_EOT_RECEPTION`
             and `ERROR_UNBOUNDED_FRAME`, delivering `bufdone=1`, `ecc=0`, `crc=0`, and full `4096×3072` **MIPI RAW14 (`DT=0x2d`, `WC=7168`,
             24 MiB DMA buffers, `3.0 Gsps`, `settle=32`, `cdr=0x17`, RGGB)** frames (`root678`–`root679`: `nonzero=973573`, live `1×`
             in native `Camera.app` at `6.1 ms/frame`).
+          - Eliminated the 2–5 frame VFE WM0 bus overflow (`vfe 0228=0x40000000`, `0264=1`) in `8377008` + `leanlc171` by mapping the
+            DMA stream buffers `kIOMapReadOnly | kIOMapWriteCombineCache` (removing the 22 MiB/frame `dc civac` loop), adding WM0/RDI0
+            bus-violation recovery in `streamLoop`, and raising OVX9000 `HTS` (`0x380c/0x380d` `900 → 1400`) to reduce active-frame burst
+            bandwidth. Verified in `root691`: continuous 15+ s streaming (`153.493`–`168.508`, zero timeouts) with natural warm RGGB
+            colors and razor-sharp 1× viewfinder (`screen691_back2x.png`).
           - **All 4 physical cameras on Xiaomi 14 (`houji`) are now hardware-verified:** Wide OVX9000 (`cell 0`, `1×`), Tele S5KJN1
             (`cell 3`, `2×`), Ultra-Wide S5KJN1 (`cell 2`, `0.6×`), and Front OV32B40 (`cell 1`, flip button).
 - On the iOS side: CMCapture (mediaserverd) takes CoreMediaIO extension devices
