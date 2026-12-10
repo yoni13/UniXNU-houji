@@ -458,6 +458,16 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     blank swap — whether that reaches `applyStateRequest` with requested 0 (`scr=1`) is not verified. CoreBrightness has not written a
     brightness level to the backlight service yet (console `bl`: writes 0), so the panel keeps its boot level in Always On.
   - Not verified: power draw in Always On; the boot line's other features after these seeds beyond the checks above.
+- **Power** (`63e3ae7`, seed `leanlc180`, `root718`–`root720`): `root718` (first boot of the seed) tripped the 74 C guard at 494 s;
+  `root719` (console `top 5000` every 20 s) held all four clusters at load 1000 and 70-73 C. Causes: houjilog streaming the unified log
+  (houjilog + diagnosticd 1.2-1.4 cores, all the time); background jobs the full launchd cache brought back (mediaanalysisd,
+  PerfPowerServices, analytics, Apple Intelligence, Siri learning); and the governor's interactive lift — burst ceiling, 65 % frame floor,
+  summed loads and the L3 boost — applied whenever frames were drawn, and the screen drew 80-120 frames a second with nobody touching
+  it, so the lift never ended. `63e3ae7`: frames count as interaction only within 3 s of a touch (`houji_cpu_interact_ms`); 25 background
+  jobs (`bgj=1` keeps them) and houjilog (`hlog=1`) disabled through the boot's launchd policy. `root720` (swipes between home pages every
+  8 s): after the first two minutes 59-65 C (from 70-73 C), 60-215 frames per 10 s, no houjilog/diagnosticd or analytics in `top`.
+  Still seen: cameracaptured 0.8-1.3 cores for the first ~2 minutes (its start-up; mostly waiting in the sampled thread), StocksWidget
+  relaunched every ~40 s at ~0.9 core for some minutes (no crash line; stopped by itself).
 
 ## Boot images
 
