@@ -640,14 +640,12 @@ static void displayReport(void *, wait_result_t) {
         if (strcmp(now, last)) {strlcpy(last, now, sizeof last); IOLog("HOUJI DISPLAY: %s\n", now);}
     }
 }
-// houji aod / apt (on by default; aod=0 / apt=0 off): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
+// houji aod (on by default, aod=0 off) / apt (off by default, apt=1 on): the display capabilities MobileGestalt reads from the D93AP display node IODeviceTree:/arm-io/disp0:
 // aod=1 "always-on-time" (DeviceSupportsAlwaysOnTime, which Display & Brightness tests for its Always On row) and "always-on-device"
-// (DeviceSupportsAlwaysOnDisplay); apt=1 "supports-apt" (SupportsPerseus: the adaptive refresh panel, ProMotion). No flipbook
-// ("always-on-device-flipbook" stays absent). The node carries the name globally and as a "name" property like a firmware node, since
-// MobileGestalt also finds disp0 as a child of /arm-io (root462: the DT-plane name alone left the Always On row hidden). Runs before
-// launchd; MobileGestalt caches its answers, so a data-reset boot needs the arguments too.
+// (DeviceSupportsAlwaysOnDisplay); apt=1 "supports-apt" (SupportsPerseus: the adaptive refresh panel, ProMotion — off by default because
+// APT down-throttles UI animations to 48/60 Hz on the GOP framebuffer: root702 apt=0 lifted launch <=9 ms frames from 2-14% to 64-67%).
 static void houjiDisplayNode() {
-    unsigned aod=1,apt=1;
+    unsigned aod=1,apt=0;
     PE_parse_boot_argn("aod",&aod,sizeof aod);PE_parse_boot_argn("apt",&apt,sizeof apt);
     if(aod!=1 && apt!=1)return;
     IORegistryEntry *armio=IORegistryEntry::fromPath("/arm-io",gIODTPlane);

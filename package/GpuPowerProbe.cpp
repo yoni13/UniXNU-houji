@@ -1799,8 +1799,8 @@ void gpuStart() {
     gpuWr64(A740_CP_BV_RB_RPTR_ADDR, gGpuBuffers[2].iova + 8);   // rbmemptr(bv_rptr)
     // Normal/low work uses ring 1; requested high priorities use ring 0.
     // Boot overrides: 0 one ring, 1 only low/background on ring 1, 2 normal work too.
-    // gp=N: gpu-preempt=N in 5 bytes of command line (gpu-preempt wins when both are given).
-    {unsigned preempt = 2; if (!PE_parse_boot_argn("gpu-preempt", &preempt, sizeof preempt)) PE_parse_boot_argn("gp", &preempt, sizeof preempt); gPreemptWanted = preempt == 1 || preempt == 2; gPreemptMode = preempt == 2 ? 2 : 1;}
+    // gp=N: gpu-preempt=N in 5 bytes of command line (gpu-preempt wins when both are given). Default 0 (one ring, hs=9 baseline).
+    {unsigned preempt = 0; if (!PE_parse_boot_argn("gpu-preempt", &preempt, sizeof preempt)) PE_parse_boot_argn("gp", &preempt, sizeof preempt); gPreemptWanted = preempt == 1 || preempt == 2; gPreemptMode = preempt == 2 ? 2 : 1;}
     if (gPreemptWanted) {
         const IOReturn second = gRing1.attachSecondary(&rio, &cache, const_cast<uint8_t *>(gGpuCpu[9]), gGpuBuffers[9].bytes,
             gGpuBuffers[9].iova, const_cast<uint8_t *>(gGpuCpu[10]), gGpuBuffers[10].bytes, gGpuBuffers[10].iova);

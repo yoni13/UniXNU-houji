@@ -250,12 +250,23 @@ void worker(void *, wait_result_t) {
                                    gLevel, level, smooth / 10, smooth % 10, hottest / 10, hottest % 10);
         gLevel = level; gHottest = (unsigned)hottest;
         if (gStock) {
-            gEmergency = hottest >= 750;
+            gEmergency = smooth >= 760;
             updateStockCaps(hottest);
         }
+        bool framing = false, touching = false;
+        const uint64_t now = mach_absolute_time();
+        if (gInteractive) {
+            const uint64_t nextFrames = houji_cpu_frame_activity();
+            recentFrames = ((recentFrames << 1) | (nextFrames != frames)) & 15;
+            frames = nextFrames;
+            if (__builtin_popcount(recentFrames) >= 2) frameUntil = now + frameWindow;
+            framing = now < frameUntil;
+            const uint64_t touch = houji_cpu_touch_time();
+            touching = touch && now >= touch && now - touch < touchWindow;
+        }
         {
-            const uint64_t now = mach_absolute_time();
             unsigned load[kDomains] = {};
+            const bool sumLoad = gLoadSum && (!gInteractive || framing || touching);
             if (gLastTime) {
                 const uint64_t span = now - gLastTime;
                 for (int cpu = 0; cpu < 8; cpu++) {
@@ -263,7 +274,7 @@ void worker(void *, wait_result_t) {
                     if (idle && gLastIdle[cpu] && span) {
                         const uint64_t idleSpan = idle > gLastIdle[cpu] ? idle - gLastIdle[cpu] : 0;
                         const unsigned busy = idleSpan >= span ? 0 : (unsigned)(1000 - idleSpan * 1000 / span);
-                        if (gLoadSum) {
+                        if (sumLoad) {
                             load[kCpuDomain[cpu]] += busy;
                             if (load[kCpuDomain[cpu]] > 1000) load[kCpuDomain[cpu]] = 1000;
                         } else if (busy > load[kCpuDomain[cpu]]) load[kCpuDomain[cpu]] = busy;
@@ -276,16 +287,6 @@ void worker(void *, wait_result_t) {
                 for (unsigned id = 0; id < kDomains; id++) gLoad[id] = 1000;   // no measurement yet: the cap
             }
             gLastTime = now;
-        }
-        bool framing = false, touching = false;
-        if (gInteractive) {
-            const uint64_t now = mach_absolute_time(), nextFrames = houji_cpu_frame_activity();
-            recentFrames = ((recentFrames << 1) | (nextFrames != frames)) & 15;
-            frames = nextFrames;
-            if (__builtin_popcount(recentFrames) >= 2) frameUntil = now + frameWindow;
-            framing = now < frameUntil;
-            const uint64_t touch = houji_cpu_touch_time();
-            touching = touch && now >= touch && now - touch < touchWindow;
         }
         // A cluster brought up later (smp=1 starts the secondary cores after this governor) enables its EPSS domain then.
         if (ticks % validateTicks == 0) {
