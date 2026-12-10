@@ -481,6 +481,19 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
 - **Keyboard** (`root721`, `root722`, `root730`): Spotlight pulled down during the start-up load (cameracaptured, iconservicesagent,
   widgets compiling) showed its search field without a keyboard, also with `bgj=1`; a tap or a second open showed it. On `root730`
   (no cameracaptured prewarm) the keyboard came up on the first Spotlight open. One boot; not yet checked in other apps.
+- **Keys not typing** (`edd735b`, `root731`–`root736`): a pressed key showed its bubble, which then stayed; nothing was typed, and later
+  Spotlight opens left the keyboard empty. The app's main thread was at a full core (Notes 617 s of CPU, Spotlight the same, 400 MB):
+  AssistantServices reported a dictation availability change hundreds of times a second (`_AFDictationLanguageForKeyboardLanguage...`
+  logged ~500/s by Spotlight in `root731`), and each change rebuilt the keyboard dock (`UISystemKeyboardDockController
+  updateDockItemsVisibility`) and rewrote the enabled dictation languages through kbd (`UIKeyboardInputModeController
+  updateEnabledDictationLanguages`), so the key's release waited behind them. Dictation is already off (`com.apple.assistant.support`).
+  The `board.toml` text fixup `dyld_shared_cache_arm64e.01+0x53096bc` makes UIKit's `-[UIDictationConnection
+  dictationConnnectionDidChangeAvailability:]` return at once; skipping `beginAvailabilityMonitoring` instead did not stop it
+  (`root733`). What flips the availability inside AssistantServices is not found. With the fixup (`root734`–`root736`): Notes types
+  (q w e space → "We", autocorrected), Spotlight shows the keyboard and types on 5 of 5 opens, Notes and Spotlight are absent from `top`.
+  The main HID device's keyboard collection: without it (`sheng-hid-nokeyboard.patch`, now only with `hkb=0`) the power key no longer
+  locks (`root732`, `root734`); with it (default again) iOS lists a virtual hardware keyboard but the on-screen keyboard shows and types,
+  and power locks to Always On and wakes (`root735`, `root736`).
 - **Stutter** (`root724`–`root730`, console `swaps`/`disp`): Control Center opening is GPU-bound: each frame's copy to the GOP
   framebuffer waits behind its blur rendering (`offer` 25-104 ms, `done` up to 155 ms; a copy alone takes 3-7 ms, as in a Settings
   launch), about 20 fps (34-100 ms intervals) even at 62-64 C with the GPU touch boost (834 MHz for 1 s after a touch). Settings'
