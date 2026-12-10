@@ -69,6 +69,21 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 disable-job
 // watchdog here: 50 starts in root445). The seed's own disabled.plist never applies: this policy rewrites the file on every boot,
 // since the built-in disable-jobs above is always set.
 static const char houji_loop_jobs[]="com.apple.fairplayd.H2,com.apple.filesystems.fskitd,com.apple.aonsensed";
+// houji bgj (off unless bgj=1): background jobs disabled by default. The camera seeds' lean launchd cache had removed 42 jobs, and Wi-Fi
+// scanning broke with it (locationd among them, root501-708); the full cache brought back analytics, power telemetry, Apple Intelligence
+// and Siri learning too, which with mediaanalysisd held the CPUs at full load for minutes after a boot and tripped the 74 C guard
+// (root718/719 console top). Location, Spotlight search, Health, Home and the crash reporters stay. Not with lite (its list overlaps
+// and the two would not fit the policy buffer).
+static const char houji_background_jobs[]=
+ "com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,com.apple.analyticsd,"
+ "com.apple.audioanalyticsd,com.apple.ecosystemanalyticsd,com.apple.geoanalyticsd,com.apple.inputanalyticsd,"
+ "com.apple.batteryintelligenced,com.apple.fitnessintelligenced,com.apple.intelligencecontextd,com.apple.intelligenceflowd,"
+ "com.apple.intelligenceplatformd,com.apple.servicesintelligenced,com.apple.visualintelligenced,com.apple.SiriTTSTrainingAgent,"
+ "com.apple.siriinferenced,com.apple.siriknowledged,com.apple.siriactionsd,com.apple.duetexpertd,com.apple.biomesyncd,"
+ "com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.mediaanalysisd,com.apple.photoanalysisd";
+// houji hlog (off unless hlog=1): the camera userspace's unified-log streamer (camera-ios/houjilog.m) is a debugging aid; streaming kept
+// it and diagnosticd at 1.2-1.4 cores all the time (root719).
+static const char houji_debug_jobs[]="org.unixnu.houjilog";
 static char policy[2048],jobs[200];
 volatile int sheng_watchdog_policy_status=-1;
 
@@ -136,6 +151,12 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  if(lj) {
   for(const char *c=houji_loop_jobs;*c;) {if((error=append_job(&c)))return error;}
   printf("HOUJI LJ: disabled com.apple.watchdogd,%s\n",houji_loop_jobs);
+ }
+ {
+  int bgj=0,hlog=0;PE_parse_boot_argn("bgj",&bgj,sizeof(bgj));PE_parse_boot_argn("hlog",&hlog,sizeof(hlog));
+  if(bgj!=1 && !lite)for(const char *c=houji_background_jobs;*c;) {if((error=append_job(&c)))return error;}
+  if(hlog!=1)for(const char *c=houji_debug_jobs;*c;) {if((error=append_job(&c)))return error;}
+  printf("HOUJI JOBS: background %s, houjilog %s\n",bgj!=1 && !lite?"disabled":"kept",hlog!=1?"disabled":"kept");
  }
  strlcat(policy,policy_tail,sizeof(policy));
  const char *directory="/private/var/db/com.apple.xpc.launchd";

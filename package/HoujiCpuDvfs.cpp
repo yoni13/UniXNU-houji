@@ -64,6 +64,10 @@ bool gStock, gEmergency, gSkinFallbackLogged;
 unsigned gBatteryMode, gStockState[kDomains], gStockCaps[kDomains];
 int gSkinOffsetC, gSkinDeci;
 unsigned gSampleMs = 200, gFramePct = 65, gTouchPct = 85, gTouchMs = 800;
+// Frames count as interaction only within gInteractMs of the last touch (houji_cpu_interact_ms): a screen that keeps drawing on its own
+// (widgets, the lock screen, Always On) had the burst ceiling, the frame floor, summed loads and the L3 boost on all the time and held
+// all four clusters near full speed until the 74 C guard (root718/719: 80-120 frames a second with nobody touching).
+unsigned gInteractMs = 3000;
 // Interactive burst ceiling (kHz) when touching or drawing frames and die temp < 68 C: prevents the sustained skin-temperature table
 // from crushing short app-launch / UI-animation bursts down to 1.25 GHz on a warm phone while keeping idle/sustained thermals cool.
 constexpr uint32_t kInteractiveBurstKhz[kDomains] = {2035200, 2630400, 3052800, 2630400};
@@ -229,12 +233,13 @@ void worker(void *, wait_result_t) {
     unsigned ticks = 0;
     const unsigned validateTicks = gInteractive ? (1000 / gSampleMs ? 1000 / gSampleMs : 1) : 5;
     const unsigned reportTicks = gInteractive ? (5000 / gSampleMs ? 5000 / gSampleMs : 1) : 25;
-    uint64_t touchWindow = 0, frameWindow = 0, frameUntil = 0;
+    uint64_t touchWindow = 0, frameWindow = 0, frameUntil = 0, interactWindow = 0;
     uint64_t frames = gInteractive ? houji_cpu_frame_activity() : 0;
     unsigned recentFrames = 0;
     if (gInteractive) {
         nanoseconds_to_absolutetime((uint64_t)gTouchMs * 1000000ULL, &touchWindow);
         nanoseconds_to_absolutetime(300000000ULL, &frameWindow);
+        nanoseconds_to_absolutetime((uint64_t)gInteractMs * 1000000ULL, &interactWindow);
     }
     for (;;) {
         const int hottest = houji_thermal_hottest();
@@ -260,9 +265,9 @@ void worker(void *, wait_result_t) {
             recentFrames = ((recentFrames << 1) | (nextFrames != frames)) & 15;
             frames = nextFrames;
             if (__builtin_popcount(recentFrames) >= 2) frameUntil = now + frameWindow;
-            framing = now < frameUntil;
             const uint64_t touch = houji_cpu_touch_time();
             touching = touch && now >= touch && now - touch < touchWindow;
+            framing = now < frameUntil && touch && now >= touch && now - touch < interactWindow;
         }
         {
             unsigned load[kDomains] = {};
@@ -356,6 +361,7 @@ extern "C" void houji_cpu_dvfs_start(void) {
         if (PE_parse_boot_argn("houji_cpu_touch_pct", &value, sizeof(value)) && value <= 100) gTouchPct = value;
         if (PE_parse_boot_argn("p7c", &value, sizeof(value)) && value <= 3149) gP7CapKhz = value * 1000;
         if (PE_parse_boot_argn("houji_cpu_touch_ms", &value, sizeof(value)) && value >= 50 && value <= 1500) gTouchMs = value;
+        if (PE_parse_boot_argn("houji_cpu_interact_ms", &value, sizeof(value)) && value >= 500 && value <= 60000) gInteractMs = value;
         if (PE_parse_boot_argn("houji_cpu_load_sum", &value, sizeof(value))) gLoadSum = value != 0;
         if (gFramePct > gMaxPct) gFramePct = gMaxPct;
         if (gTouchPct > gMaxPct) gTouchPct = gMaxPct;
