@@ -1,26 +1,28 @@
 diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
 --- a/NativeAdrenoMetalPlugin.mm
 +++ b/NativeAdrenoMetalPlugin.mm
-@@ -239,21 +239,29 @@ static id clientDevice(unsigned port) {
+@@ -239,21 +239,31 @@ static id clientDevice(unsigned port) {
      }
      // IOSurfaces this GPU reads or writes must be plain rows, as in the render server.
      CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
 -    char candidates[3][512] = {};
 -    if (!confstr(_CS_DARWIN_USER_CACHE_DIR, candidates[0], sizeof candidates[0] - 16)) candidates[0][0] = 0;
-+    char candidates[4][512] = {};
++    char candidates[5][512] = {};
 +    if (!confstr(_CS_DARWIN_USER_CACHE_DIR, candidates[0], sizeof candidates[0] - 24)) candidates[0][0] = 0;
      if (!confstr(_CS_DARWIN_USER_TEMP_DIR, candidates[1], sizeof candidates[1] - 16)) candidates[1][0] = 0;
      strlcpy(candidates[2], sharedShaderCacheDirectory().c_str(), sizeof candidates[2]);
 +    strlcpy(candidates[3], candidates[0], sizeof candidates[3]);
++    strlcpy(candidates[4], candidates[0], sizeof candidates[4]);
      id device = nil;
      const char *lastError = "";
      unsigned usable = 0;
 -    for (unsigned i : {2u, 0u, 1u}) {
-+    // houji: also the user cache's com.apple.metalfe (Metal's front-end cache), before the temporary directory. cameracaptured's sandbox
-+    // refused <cache>/com.apple.metal but has <cache>/com.apple.metalfe, so its cache sat in /var/mobile/tmp, which launchd's
++    // houji: also the user cache's com.apple.metalfe (Metal's front-end cache) and the user cache directory itself, before the temporary
++    // directory. cameracaptured's sandbox refused <cache>/com.apple.metal, so its cache sat in /var/mobile/tmp, which launchd's
 +    // dirs_cleaner empties at every boot: its start-up shader prewarm (CMCapture PrewarmThreadSafeSBPs, NRF denoise and fusion
-+    // pipelines) compiled everything again on every boot, a core for about two minutes (root720-722).
-+    for (unsigned i : {2u, 0u, 3u, 1u}) {
++    // pipelines) compiled everything again on every boot, a core for about two minutes (root720-724; <cache>/com.apple.metalfe/m2v was
++    // refused too, root723).
++    for (unsigned i : {2u, 0u, 3u, 4u, 1u}) {
          if (device) break;
          if (!candidates[i][0]) continue;
          // In the user cache directory the cache sits inside Metal's own shader cache directory (com.apple.metal): a sandboxed process may
