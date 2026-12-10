@@ -409,6 +409,27 @@ Every line is a hardware result on this phone, with the run that showed it. "Not
     screenshots (`screen658_f1.png`–`f5.png`, 2 s apart) showed **96.43%–96.46%** viewfinder pixel change (`>4` in 51%–53% of pixels,
     `mean_abs` ~3.0) on every step `f1→f2`, `f2→f3`, `f3→f4`, and `f4→f5`, and tapping the shutter populated the bottom-left photo
     thumbnail while the live viewfinder continued streaming.
+- **App-launch & frame-drop optimization** (`88e8366`, `57fddf9`, `a4760dd`, `root693`–`root703`, seed `leanlc171`):
+  - **Root causes found:**
+    1. `apt=1` (`supports-apt` on `/arm-io/disp0`, defaulted in `54009f9`) caused CoreAnimation/ProMotion APT to pace app-launch
+       animations at **48.0 Hz (20.83 ms)** / **60 Hz** even when GPU swaps finished in 2–3 ms (`root697`–`root700`: cold Settings
+       launch 41–55 fps, median 20–21 ms, only 2–14% `<=9 ms` frames; even `vrr=0` and `vsync-fixed=1` kept 48 Hz while `apt=1`).
+    2. `t-wifi-hold.sh` omitted the verified GPU optimization args (`tt=1 hs=9 gp=0 tu-bk=64 m2v-lbox=1`) and passed `sko=4`, which
+       inflated warm battery temperature (37–38 °C) to 41–42 °C skin and crushed all four CPU clusters to 1.25–1.61 GHz even at 52 °C die.
+    3. Raw 20 ms TSENS micro-spikes thrashed `HoujiCpuDvfs` thermal `level 1 <-> 2` and tripped `gEmergency` (`cap = 0`, 364 MHz).
+  - **Fixes (`a4760dd` + `scripts/t-wifi-hold.sh`):**
+    - Default `apt=0` (`package/LegacyDisplayProbe.cpp`) and `gp=0` (`package/GpuPowerProbe.cpp`).
+    - `package/HoujiCpuDvfs.cpp`: interactive burst cap lift (`2035 / 2630 / 3053 / 2630 MHz` when `touching || framing` and EMA die
+      `< 70 °C`), 20 ms sample period, 800 ms touch window, 85%/65% touch/frame floors, burst-only `loadsum`, thermal-guarded L3 boost
+      (`2035 MHz` when interactive and `< 68 °C`), and EMA-smoothed thermal level + emergency (`smooth >= 76 °C`).
+    - `package/GpuPowerProbe.cpp`: GPU DCVS touch boost raised to `834 MHz` while GPU `< 72 °C` (`680 MHz` above).
+    - `scripts/t-wifi-hold.sh`: removed `sko=4`, enabled `tt=1 hs=9 tu-bk=64 m2v-lbox=1` (993 bytes ≤ 1000-byte limit).
+  - **Hardware verification (`root703`, `a4760dd`, `HOUJI_WIFI_LINK=1`, `leanlc171`, peak 73.1 °C, steady 56–66 °C, 0 GPU hangs, 0 faults):**
+    - Cold Settings launch (`tap 1020 1950`, 3 rounds): **88–92 fps** (median **8–9 ms**), **`<=9 ms` 62–80%**, **`<=17 ms` 91–94%**,
+      settle **891–1013 ms** on rounds 2–3 (vs `41–55 fps`, median `20–21 ms`, `<=9 ms` 2–14%, `<=17 ms` 16–40% in `root697`–`root700`).
+    - Warm Settings launch (3 rounds): **69–74 fps**, `<=9 ms` **44–68%**, `<=17 ms` **72–76%** (vs `42–55 fps`, `<=9 ms` 0–19%).
+    - Home Screen swipes: long hitches (`34–100 ms`) dropped **4.3×** (`135–141` → **32**).
+    - Control Center open/close: **`<=20 ms` frames 558 / 620 (90.0%)** (vs 286 / 372 = 77% in `root694`).
 
 ## Boot images
 
