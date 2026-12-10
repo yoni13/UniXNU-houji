@@ -63,7 +63,9 @@ bool gInteractive;
 bool gStock, gEmergency, gSkinFallbackLogged;
 unsigned gBatteryMode, gStockState[kDomains], gStockCaps[kDomains];
 int gSkinOffsetC, gSkinDeci;
-unsigned gSampleMs = 200, gFramePct = 65, gTouchPct = 85, gTouchMs = 800;
+// Frame and touch floors 100 % (houji_cpu_frame_pct / houji_cpu_touch_pct lower them): with the frame threads placed (HoujiUsbConsole.c
+// fpl) Control Center opened at 64 fps with 65/85 and 74 with 100/100 (root738); both only apply within gInteractMs of a touch.
+unsigned gSampleMs = 200, gFramePct = 100, gTouchPct = 100, gTouchMs = 800;
 // Frames count as interaction only within gInteractMs of the last touch (houji_cpu_interact_ms): a screen that keeps drawing on its own
 // (widgets, the lock screen, Always On) had the burst ceiling, the frame floor, summed loads and the L3 boost on all the time and held
 // all four clusters near full speed until the 74 C guard (root718/719: 80-120 frames a second with nobody touching).

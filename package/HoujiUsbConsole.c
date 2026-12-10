@@ -2583,9 +2583,63 @@ static void reset_after_thread(void *arg,wait_result_t result __unused)
     houji_restart((char *)"houji_reset_after_s");
     thread_terminate(current_thread());
 }
+/* Frame-thread placement (on unless fpl=0): t-bal.sh's Q4 at boot instead of from the console. Every 3 s it finds backboardd and
+ * SpringBoard and binds, each to one CPU (houji_thread_bind_cpu): the compositing thread (the lowest-id com.apple.coreanimation.display
+ * thread; the later ones stay idle) to cpu5, the render-server thread, the Metal encoding thread and SpringBoard's main thread to cpu7,
+ * the prime core. Left to the scheduler they shared the other cores with start-up and background work: Control Center opened at
+ * 35 fps (root738, 6 opens); bound 52-58, and with the frame and touch floors at 100 % 74 (5 opens). A thread is bound again when its
+ * id changes (a process restarted, a thread recreated). */
+extern kern_return_t houji_thread_bind_cpu(thread_t thread,int cpu_id);
+struct fpl_pids { int backboardd,springboard; };
+static int fpl_proc(proc_t p,void *arg)
+{
+    struct fpl_pids *f=arg;const char *n=proc_best_name(p);
+    if (!strcmp(n,"backboardd")) f->backboardd=proc_pid(p);
+    else if (!strcmp(n,"SpringBoard")) f->springboard=proc_pid(p);
+    return PROC_RETURNED;
+}
+static void fpl_bind(task_t task,int pid,const char *name,int cpu,uint64_t *bound)
+{
+    const uint64_t tid=tl_find_tid(task,name);
+    if (!tid || tid==*bound) return;
+    thread_t th=task_findtid(task,tid);
+    if (th==THREAD_NULL) return;
+    const kern_return_t kr=houji_thread_bind_cpu(th,cpu);
+    thread_deallocate(th);
+    if (kr==KERN_SUCCESS) *bound=tid;
+    printf("HOUJI FPL: pid %d %s tid %llu cpu %d: %d\n",pid,name,(unsigned long long)tid,cpu,kr);
+}
+static void fpl_thread(void *arg __unused,wait_result_t result __unused)
+{
+    uint64_t bound[4]={0};int pids[2]={0};
+    for (;;) {
+        struct fpl_pids f={0,0};
+        proc_iterate(PROC_ALLPROCLIST,fpl_proc,&f,NULL,NULL);
+        const int want[2]={f.backboardd,f.springboard};
+        for (int i=0;i<2;i++) {
+            if (want[i]!=pids[i]) { pids[i]=want[i];if (i==0) bound[0]=bound[1]=bound[2]=0;else bound[3]=0; }
+            if (!want[i]) continue;
+            proc_t p=proc_find(want[i]);task_t task=TASK_NULL;
+            if (p) { task=proc_task(p);if (task!=TASK_NULL) task_reference(task);proc_rele(p); }
+            if (task==TASK_NULL) continue;
+            if (i==0) {
+                fpl_bind(task,want[i],"com.apple.coreanimation.display",5,&bound[0]);
+                fpl_bind(task,want[i],"com.apple.coreanimation.render",7,&bound[1]);
+                fpl_bind(task,want[i],"native-metal-encode",7,&bound[2]);
+            } else fpl_bind(task,want[i],"0",7,&bound[3]);
+            task_deallocate(task);
+        }
+        IOSleep(3000);
+    }
+}
 void houji_usb_debug_start(void)
 {
     static bool attempted;
+    {
+        static bool fpl;unsigned on=1;thread_t t;
+        PE_parse_boot_argn("fpl",&on,sizeof(on));
+        if (!fpl && on) { fpl=true;if (kernel_thread_start(fpl_thread,NULL,&t)==KERN_SUCCESS) thread_deallocate(t); }
+    }
     { static bool posters_armed; if (!posters_armed) { posters_armed=true; posters_arm(); } }
     {
         static bool armed;unsigned seconds=0;thread_t t;
