@@ -60,6 +60,7 @@ unsigned gLoad[kDomains];   // permille: the busiest started core of the domain 
 volatile unsigned gLevel, gHottest, gStarted;
 int gSmoothHottest = -1000;
 bool gInteractive;
+bool gBurstLevel1 = true;   // bl1: thermal level 1 does not cap during interaction (apply)
 bool gStock, gEmergency, gSkinFallbackLogged;
 unsigned gBatteryMode, gStockState[kDomains], gStockCaps[kDomains];
 int gSkinOffsetC, gSkinDeci;
@@ -189,6 +190,11 @@ void apply(unsigned level, int smoothHottest, bool framing, bool touching) {
         Domain &w = d[id];
         if (!w.ok || w.bad) continue;
         unsigned pct = id ? kBigPct[level] : kLittlePct[level];
+        // During interaction (burst lift: a touch, or frames within gInteractMs of one, smoothed hottest under 70 C) the first thermal
+        // level does not cap (unless bl1=0). With the boot trigger at 64 C (htc, which holds the start-up load under the 74 C guard)
+        // a Control Center open's own heat put the big cores at 70 % (2035/2112/2188 MHz) for most of every open, and the CPU chain
+        // (compositing, then encoding) became longer than the GPU's frame: the GPU idled a third of the time (root741-742, gbusy).
+        if (burstLift && level == 1 && gBurstLevel1) pct = 100;
         if (pct > gMaxPct) pct = gMaxPct;
         unsigned cap = capIndex(w, pct);
         if (gStock) {
@@ -364,6 +370,7 @@ extern "C" void houji_cpu_dvfs_start(void) {
         if (PE_parse_boot_argn("p7c", &value, sizeof(value)) && value <= 3149) gP7CapKhz = value * 1000;
         if (PE_parse_boot_argn("houji_cpu_touch_ms", &value, sizeof(value)) && value >= 50 && value <= 1500) gTouchMs = value;
         if (PE_parse_boot_argn("houji_cpu_interact_ms", &value, sizeof(value)) && value >= 500 && value <= 60000) gInteractMs = value;
+        if (PE_parse_boot_argn("bl1", &value, sizeof(value))) gBurstLevel1 = value != 0;
         if (PE_parse_boot_argn("houji_cpu_load_sum", &value, sizeof(value))) gLoadSum = value != 0;
         if (gFramePct > gMaxPct) gFramePct = gMaxPct;
         if (gTouchPct > gMaxPct) gTouchPct = gMaxPct;
