@@ -57,6 +57,17 @@ Measured on the everyday line (placement and floors of `6c091ee`), 6-open runs o
   ends 15 % (`end_pass` 13.3), `Recording::record` 8.6, encoder creation 6.6, commit 4.6; no function over 4.5 % self. The time is
   spread over metal2vulkan's per-draw path.
 
+**A higher heat budget does not raise the frame rate** (`42b8b01`, opt-in `hti=N`: the thermal levels and the burst lift's limit
+N C higher while touched or drawing, implying `bl1=1`; `hte=N`: the emergency cut at N C smoothed instead of 76; the harness guard
+`GUARD_C`): root746 (`bl1=1`, guard 82) 63.4 fps over 10 opens, the smoothed sensor past 69 C and the governor at level 2 (50 %) in
+6 of 7 samples; root747 (`hti=8 hte=82`, guard 84) **68.9 fps** over 10 opens (60.4-80.2), the big cores at the burst caps (cpu7
+3052.8, cpu5-6 2630.4 MHz) in 7 of 9 samples, the GPU at 903 MHz 84-100 % of each open and still busy only 70 % of it, 10.14 ms a
+frame; peak 79.9 C raw (77.3 smoothed), gpuf hangs 0 faults 0. 44 % more CPU clock gave nothing: the wait is structural. A traced
+open (root741, tl with the display and GPU events) shows the order: the compositing thread ends the frame and its swap is submitted,
+the encoding thread then lowers the frame's Metal commands (`metal-flow=6`), and the frame's GPU kicks come only at the end of that,
+at the commit. The GPU gets each frame in one piece after its whole encoding; nothing of a frame's lowering overlaps its own GPU work.
+`hti`/`hte` stay off by default (no gain, more heat).
+
 **Path to 120 fps from here** (all three are needed; none is reached):
 1. CPU chain under 8.3 ms a frame at the 70 % clocks the thermal budget allows: about 40 % less encoding and compositing work per frame
    (per-draw cost in metal2vulkan's lowering; the compositing thread is Core Animation's own, partly calling into the plugin), or the
