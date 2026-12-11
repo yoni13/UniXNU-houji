@@ -1,0 +1,66 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -5075,6 +5075,27 @@ static void reportUnreadableLibrary(NSString *path) {
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error {
+  return [(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:error];
+ }
++// houji: identical render pipeline requests answered with the pipeline made the first time (on unless mpc=0). The render server asked
++// for the same pipelines on every Control Center open and the runtime specialized their shaders again each time, on the compositing
++// thread: 19 % of its time, about 138 ms an open (houji root758, tl). A pipeline state is immutable, so one object may answer equal
++// descriptors. The key: each function's library, type, name and constant values (NBFunction constantsText; the entry keeps the
++// functions, so a library's address is not reused while cached), and the descriptor's fixed fields (attachments, blending, formats,
++// samples, topology, vertex layout, tessellation). Not cached: a reflection or option asked, binary archives, linked functions, a
++// function without a library. At most 4096 entries (then cleared).
++struct NBPipelineEntry {NBRenderPipeline *state;NBFunction *vertex,*fragment;};
++static std::mutex gPipelineCacheLock;
++static std::unordered_map<std::string,NBPipelineEntry> gPipelineCache;
++static std::atomic<uint64_t> gPipelineCacheHits,gPipelineCacheMisses;
++static bool pipelineCacheOn() {
++ static int on=-1;
++ if(on<0){char args[1100]={};size_t size=sizeof args-1;on=!(sysctlbyname("kern.bootargs",args,&size,nullptr,0)==0 && strstr(args,"mpc=0"));}
++ return on==1;
++}
++static std::string pipelineFunctionKey(NBFunction *f) {
++ if(!f)return "-";
++ char head[48];snprintf(head,sizeof head,"%p/%lu/",(__bridge void *)f.library,(unsigned long)f.functionType);
++ return std::string(head)+(f.name.UTF8String?:"")+"|"+(f.sourceName.UTF8String?:"")+"|"+f.constantsText;
++}
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+  if(reflection)*reflection=nil;
+@@ -5087,6 +5108,22 @@ static void reportUnreadableLibrary(NSString *path) {
+  }
+  std::vector<NmbBinaryArchive *> archives;
+  if(!pipelineArchives(d.binaryArchives,archives,error)){delete p;return nil;}
++ NBFunction *cacheVertex=(NBFunction *)d.vertexFunction,*cacheFragment=(NBFunction *)d.fragmentFunction;
++ const bool cacheable=pipelineCacheOn() && !reflection && options==MTLPipelineOptionNone && archives.empty() &&
++     !p->vertex_linked_count && !p->vertex_private_linked_count && !p->fragment_linked_count && !p->fragment_private_linked_count &&
++     cacheVertex.library && (!cacheFragment || cacheFragment.library);
++ std::string cacheKey;
++ if(cacheable) {
++  cacheKey=pipelineFunctionKey(cacheVertex)+"#"+pipelineFunctionKey(cacheFragment)+"#";
++  const char *fixedBegin=reinterpret_cast<const char *>(&p->colors),*fixedEnd=reinterpret_cast<const char *>(&p->tessellation)+sizeof p->tessellation;
++  cacheKey.append(fixedBegin,(size_t)(fixedEnd-fixedBegin));
++  std::lock_guard<std::mutex> hold(gPipelineCacheLock);
++  auto found=gPipelineCache.find(cacheKey);
++  if(found!=gPipelineCache.end()) {
++   gPipelineCacheHits++;delete p;if(error)*error=nil;
++   return (id<MTLRenderPipelineState>)found->second.state;
++  }
++ }
+  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
+  const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
+  uint64_t cacheBefore[10]={};if(!gJournalPath.empty())nmb_device_work_stats(gDevice,cacheBefore);
+@@ -5140,6 +5177,11 @@ static void reportUnreadableLibrary(NSString *path) {
+  NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;state.stateFormat=(uint32_t)d.colorAttachments[0].pixelFormat;gPipelines++;if(error)*error=nil;
+  state.functionName=[NSString stringWithFormat:@"%@/%@",d.vertexFunction.name?:@"-",d.fragmentFunction.name?:@"-"];
+  if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
++ if(cacheable) {
++  std::lock_guard<std::mutex> hold(gPipelineCacheLock);
++  if(gPipelineCache.size()>=4096)gPipelineCache.clear();
++  gPipelineCache[cacheKey]={state,cacheVertex,cacheFragment};gPipelineCacheMisses++;
++ }
+  return (id<MTLRenderPipelineState>)state;
+ }
+ // The asynchronous forms make the pipeline on the caller's thread and call the handler before returning, as the library's
