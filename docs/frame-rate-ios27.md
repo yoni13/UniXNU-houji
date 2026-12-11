@@ -31,6 +31,40 @@ root739: the four threads bound at 47 s and 65 s of boot (`HOUJI FPL`), the boun
 2.9 s for the render-server thread), `gpuf` hangs 0 faults 0, idle afterwards at no floor and 10 % loads. Not shown: more than one boot,
 battery drain over a day, and other animations (app launch, home swipe) by number.
 
+## What holds Control Center under 120 fps now (2026-12-11, root740-root745, kernels `672e75c`, `0398841`, `956c82d`)
+
+Measured on the everyday line (placement and floors of `6c091ee`), 6-open runs of `cc.sh` with `GB=1 GTL=1`:
+- **The GPU's own time is about 10 ms a frame** (console `gbusy`, new in `672e75c`: the GPU governor's last 256 16-ms windows of the
+  GMU's busy counter; `gpubusy.py` sums them over openfps.py's window): root741 9.77 / 10.05 ms (2 runs), root742 9.74 / 10.48, at
+  903 MHz for 85-100 % of the window. 120 fps needs 8.33 ms.
+- **But the GPU is busy only 65-72 % of an open** (`gbusy`; the jobs' stamps agree, `gpugaps.py`): at 64-74 fps, against about 100 fps
+  if it never waited. The jobs' CP stamps read 3.2 ms ahead of the kernel's clock (every job's retire time is 3.2 ms before its CP end),
+  so the "3.2 ms from submission to start" seen first is that offset, not a latency.
+- **Why it waits:** a frame's GPU work starts only at its command buffer's commit, at the end of the encoding thread's work, right before
+  its swap (swap timeline against the GPU's busy spans, root741). The compositing thread (cpu5) and the encoding thread (cpu7) of frame
+  N+1 run while the GPU draws frame N, and take longer than it: per frame about 7.5-8.5 ms compositing and 6.5-8 ms encoding
+  (thread CPU time over an open), so the GPU idles 1-7 ms between frames. In the idle gaps the compositing thread waits in its run loop
+  for the display timer and in `IOMFBDisplay::swap_wait_timeout` (which polls its last swap every 100 us); FrameInfo off (`aod=0`,
+  root742) changed nothing (69.1 against 68.1 fps), nor SpringBoard's main thread on cpu6 (69.9 against 68.4, root741).
+- **The CPUs run at 70 % during opens:** the governor's first thermal level (htc=64 on this line, so the start-up load stays under the
+  74 C guard) caps the big cores at 2035 / 2112 / 2188 MHz once an open's heat brings the smoothed hottest sensor to 64 C, and the
+  interaction burst lift does not override a level. Clock samples during traced opens: cpu5-6 2124, cpu7 2201 MHz.
+- **More clock does not fit the thermal budget:** `htc=70` (root743) reached the guard during start-up (74 C 30 s after ready);
+  lifting level 1 during interaction (`bl1=1`, `0398841`, opt-in since `956c82d`) reached 78.4 C and the guard after 4 of 12
+  back-to-back opens (root744), the governor's level 2 (50 %) meanwhile making them slower (55 fps). The 74 C guard was never disabled.
+- **Where the encoding thread's time goes** (`tlprof.py`, the gpu80 link map, root741's two traced opens, 1315 ms running): Metal
+  draws 37.7 % (`RenderLowering::draw`, `draw_resident` 33.9, `draw_indexed_primitives` 28.6, the deferral replay 26.9), encoder
+  ends 15 % (`end_pass` 13.3), `Recording::record` 8.6, encoder creation 6.6, commit 4.6; no function over 4.5 % self. The time is
+  spread over metal2vulkan's per-draw path.
+
+**Path to 120 fps from here** (all three are needed; none is reached):
+1. CPU chain under 8.3 ms a frame at the 70 % clocks the thermal budget allows: about 40 % less encoding and compositing work per frame
+   (per-draw cost in metal2vulkan's lowering; the compositing thread is Core Animation's own, partly calling into the plugin), or the
+   GPU's work begun before the encoding ends (commit in pieces).
+2. GPU under 8.3 ms a frame (10 now): the collapse of the ~140 primaries a frame (about 2 ms of boundaries, a metal2vulkan restructure)
+   or less pixel work (a lower render resolution scaled in the scanout copy: not exact, a product decision).
+3. Then the heat: both at once must stay under the 74 C guard.
+
 ## Morning summary, 2026-11-23 (root365-root376)
 
 **Best measured configuration: about 53 fps untraced Control Center opens, up from about 42.** All opt-in:
