@@ -61,6 +61,8 @@ volatile unsigned gLevel, gHottest, gStarted;
 int gSmoothHottest = -1000;
 bool gInteractive;
 bool gBurstLevel1 = false;  // bl1=1: thermal level 1 does not cap during interaction (apply)
+int gInteractOffsetDeci = 0;   // hti=N (C): the thermal levels and the burst lift's limit N C higher while interacting
+int gEmergencyDeci = 760;      // hte=N (C, 70-90): the smoothed hottest that cuts every cap to its minimum
 bool gStock, gEmergency, gSkinFallbackLogged;
 unsigned gBatteryMode, gStockState[kDomains], gStockCaps[kDomains];
 int gSkinOffsetC, gSkinDeci;
@@ -185,7 +187,7 @@ void updateStockCaps(int hottest) {
 }
 
 void apply(unsigned level, int smoothHottest, bool framing, bool touching) {
-    const bool burstLift = gInteractive && (touching || framing) && !gEmergency && smoothHottest > -1000 && smoothHottest < 700;
+    const bool burstLift = gInteractive && (touching || framing) && !gEmergency && smoothHottest > -1000 && smoothHottest < 700 + gInteractOffsetDeci;
     for (unsigned id = 0; id < kDomains; id++) {
         Domain &w = d[id];
         if (!w.ok || w.bad) continue;
@@ -258,16 +260,6 @@ void worker(void *, wait_result_t) {
             else gSmoothHottest = (gSmoothHottest * 7 + hottest + 4) / 8;
         }
         const int smooth = gSmoothHottest;
-        // Without a reading, hold level 2 (big cores at half), as the iOS 16 governor did.
-        // Use EMA-smoothed hottest for level transitions so 20 ms single-sensor spikes do not thrash level 1 <-> 2.
-        const unsigned level = smooth > -1000 ? nextLevel(gLevel, smooth) : (gLevel < 2 ? 2 : gLevel);
-        if (level != gLevel) IOLog("HOUJI CPU DVFS: thermal level %u -> %u at %d.%d C (raw %d.%d C)\n",
-                                   gLevel, level, smooth / 10, smooth % 10, hottest / 10, hottest % 10);
-        gLevel = level; gHottest = (unsigned)hottest;
-        if (gStock) {
-            gEmergency = smooth >= 760;
-            updateStockCaps(hottest);
-        }
         bool framing = false, touching = false;
         const uint64_t now = mach_absolute_time();
         if (gInteractive) {
@@ -278,6 +270,19 @@ void worker(void *, wait_result_t) {
             const uint64_t touch = houji_cpu_touch_time();
             touching = touch && now >= touch && now - touch < touchWindow;
             framing = now < frameUntil && touch && now >= touch && now - touch < interactWindow;
+        }
+        // hti=N: while touched or drawing within the interaction window the thermal levels are judged N C lower (the start-up load,
+        // with no touch, keeps the htc ladder that holds it under the 74 C guard).
+        const int judged = smooth > -1000 && (framing || touching) ? smooth - gInteractOffsetDeci : smooth;
+        // Without a reading, hold level 2 (big cores at half), as the iOS 16 governor did.
+        // Use EMA-smoothed hottest for level transitions so 20 ms single-sensor spikes do not thrash level 1 <-> 2.
+        const unsigned level = smooth > -1000 ? nextLevel(gLevel, judged) : (gLevel < 2 ? 2 : gLevel);
+        if (level != gLevel) IOLog("HOUJI CPU DVFS: thermal level %u -> %u at %d.%d C (raw %d.%d C)\n",
+                                   gLevel, level, smooth / 10, smooth % 10, hottest / 10, hottest % 10);
+        gLevel = level; gHottest = (unsigned)hottest;
+        if (gStock) {
+            gEmergency = smooth >= gEmergencyDeci;
+            updateStockCaps(hottest);
         }
         {
             unsigned load[kDomains] = {};
@@ -373,6 +378,9 @@ extern "C" void houji_cpu_dvfs_start(void) {
         if (PE_parse_boot_argn("houji_cpu_touch_ms", &value, sizeof(value)) && value >= 50 && value <= 1500) gTouchMs = value;
         if (PE_parse_boot_argn("houji_cpu_interact_ms", &value, sizeof(value)) && value >= 500 && value <= 60000) gInteractMs = value;
         if (PE_parse_boot_argn("bl1", &value, sizeof(value))) gBurstLevel1 = value == 1;
+        if (PE_parse_boot_argn("hti", &value, sizeof(value)) && value <= 15) gInteractOffsetDeci = (int)value * 10;
+        if (gInteractOffsetDeci && !PE_parse_boot_argn("bl1", &value, sizeof(value))) gBurstLevel1 = true;   // hti implies bl1=1
+        if (PE_parse_boot_argn("hte", &value, sizeof(value)) && value >= 70 && value <= 90) gEmergencyDeci = (int)value * 10;
         if (PE_parse_boot_argn("houji_cpu_load_sum", &value, sizeof(value))) gLoadSum = value != 0;
         if (gFramePct > gMaxPct) gFramePct = gMaxPct;
         if (gTouchPct > gMaxPct) gTouchPct = gMaxPct;
