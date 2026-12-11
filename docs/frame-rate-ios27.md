@@ -68,6 +68,35 @@ the encoding thread then lowers the frame's Metal commands (`metal-flow=6`), and
 at the commit. The GPU gets each frame in one piece after its whole encoding; nothing of a frame's lowering overlaps its own GPU work.
 `hti`/`hte` stay off by default (no gain, more heat).
 
+**A frame in pieces (`msp=N`, opt-in) and the supportsFamily cache** (2026-12-11/12, GPU userspace gpu81-gpu85, seeds
+leanlc187-191, root748-757; `scripts/adrenometal-zzzzzzzzzzzzzzzzzzzzz-split-commit.patch`,
+`...-zzzzzzzzzzzzzzzzzzzzzz-family-cache.patch`):
+- *The split.* In the plugin's front end, after an encoder's end on the encoding thread, every N encoders of a render-server command
+  buffer the metal2vulkan command buffer so far is committed as a piece and the later encoders go into a new one of the same queue;
+  the program's command buffer keeps its handlers on the last piece. root749 (gpu81, `msp=16`): Control Center drew only the
+  connectivity buttons and two circles. The encoder makers had read the runtime handle on the caller's thread, so every encoder after a
+  split went into the committed piece and was refused; fixed by reading it on the encoding thread (gpu82). root751: Control Center
+  whole, its grab within 3 levels of root750's (no msp) in every pixel; backboardd's GPU jobs per open 296 against 174, the pieces
+  submitted about 1 ms apart from just after the swap; 70.7 fps (9 opens), GPU busy 67 %. root752 (`msp=16 hti=8`): 70.7 fps.
+- *What then paced the frames:* the compositing thread waits in its run loop for the 120 Hz display callback (155 of 190 ms of its
+  waiting in a traced open), so a frame whose compositing misses one 8.3 ms tick waits for the next.
+- *supportsFamily cost 19 % of the compositing thread:* `familyForCaller` ran `dladdr` on every `supportsFamily:` call (to refuse
+  RenderBox's); now kept per return address (64 slots, gpu83). root753 (gpu83, `msp=16`): 75.5 fps (11 opens), GPU busy 72 %.
+- *The split read CPU-filled surfaces too early:* root753's Settings icons (Wi-Fi, Camera, Control Center, General) had short streaks of
+  other colours, stale cache lines; none without msp (root754, same seed). Metal lets the CPU write a texture until the commit, and the
+  front end's cache flush of the IOSurfaces at the commit is what makes those writes visible; a piece taken earlier read them before.
+  gpu84: a piece whose encoders sample an IOSurface waits for the commit (icons clean, Settings' grab identical to root754's,
+  CRC 37a7e715) but then Control Center splits nothing (171 jobs per open, 63.5 fps, root755). gpu85: only surfaces the process never
+  rendered into hold a piece: still nothing split in Control Center (162 jobs per open, root756), its grabs identical to the references
+  (Settings 37a7e715, Control Center 780cf121). Control Center samples CPU-filled surfaces early in every frame.
+- *Without msp on gpu85* (the supportsFamily cache alone): 72.9 fps over 7 opens (root757), against about 67 on gpu81 (root748):
+  most of root753's gain was the cache, not the split. GPU hangs 0, faults 0 in every boot.
+- Two gpu85 boots stopped at the 74 C guard on single-sample spikes (76.0, 81.8 C) while the hottest sensor otherwise read 55-69 C;
+  not explained.
+- **Decision:** the supportsFamily cache is on (no switch: the same answers); `msp` stays opt-in and off: correct only where it does
+  not help Control Center. What would make it both: knowing when the CPU writes into a sampled surface end (a per-surface write
+  generation from the clients, or a copy of such surfaces at the bind), not taken.
+
 **Path to 120 fps from here** (all three are needed; none is reached):
 1. CPU chain under 8.3 ms a frame at the 70 % clocks the thermal budget allows: about 40 % less encoding and compositing work per frame
    (per-draw cost in metal2vulkan's lowering; the compositing thread is Core Animation's own, partly calling into the plugin), or the
