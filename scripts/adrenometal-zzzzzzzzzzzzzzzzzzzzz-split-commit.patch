@@ -57,6 +57,28 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  - (void)own:(id)resource {
   const NSUInteger before=_resourceOwners.count;
   [_resourceOwners addObject:resource];
+@@ -3431,8 +3437,9 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+  return encoder;
+ }
+ - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
+- NmbCommandBuffer *handle=_handle;
+- return [self encoder:[NBComputeEncoder new] make:^{return nmb_compute_encoder_new(handle);} what:@"computeCommandEncoder"];
++ // The runtime command buffer is read on the encoding thread, when the block runs: under msp a piece committed ahead replaces it there
++ // (splitAfterEncoder), and an encoder made from the handle read at the call went into the committed piece and was refused (root749).
++ return [self encoder:[NBComputeEncoder new] make:^{return nmb_compute_encoder_new(self.handle);} what:@"computeCommandEncoder"];
+ }
+ - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type {
+  if(type!=MTLDispatchTypeSerial){[self refuse:@"concurrent compute dispatch"];return nil;}
+@@ -3440,8 +3447,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+ }
+ - (id<MTLBlitCommandEncoder>)blitCommandEncoder {
+  gBlits++;encodedWork.blits++;
+- NmbCommandBuffer *handle=_handle;
+- return [self encoder:[NBBlitEncoder new] make:^{return nmb_blit_encoder_new(handle);} what:@"blitCommandEncoder"];
++ return [self encoder:[NBBlitEncoder new] make:^{return nmb_blit_encoder_new(self.handle);} what:@"blitCommandEncoder"];
+ }
+ - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
+  NmbRenderPassDescriptor pass={};
 @@ -3488,14 +3494,14 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
    const unsigned attachmentIndex=traceAttachment++;
    if(!a.texture)return true;
@@ -74,7 +96,17 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
     const bool resolves=a.storeAction==MTLStoreActionMultisampleResolve || a.storeAction==MTLStoreActionStoreAndMultisampleResolve;
     if(singleSample()) {
      if(resolves) {
-@@ -3720,6 +3726,40 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3550,8 +3556,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+   [self own:d.visibilityResultBuffer];
+   pass.visibility=[(NBBuffer *)d.visibilityResultBuffer handle];
+  }
+- NmbCommandBuffer *handle=_handle;
+- id<MTLRenderCommandEncoder> made=[self encoder:[NBRenderEncoder new] make:^{return nmb_render_encoder_new(handle,&pass);} what:@"renderCommandEncoder"];
++ id<MTLRenderCommandEncoder> made=[self encoder:[NBRenderEncoder new] make:^{return nmb_render_encoder_new(self.handle,&pass);} what:@"renderCommandEncoder"];
+  if(made) {
+   ((NBRenderEncoder *)made).resolveCopies=std::move(resolveCopies);
+   id<MTLTexture> t0=d.colorAttachments[0].texture;
+@@ -3720,6 +3725,40 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
   ENCODE([self submit]);
   encodeFlush();
  }
