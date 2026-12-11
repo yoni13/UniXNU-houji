@@ -12,7 +12,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  @property(nonatomic) NmbCommandBuffer *handle;
  @property(nonatomic,strong) NBQueue *queue;
-@@ -2201,6 +2205,9 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+@@ -2201,7 +2205,27 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
  @property(nonatomic,strong) NSMutableArray<NSString *> *pipelineNames;
  - (void)notePipeline:(NSString *)name;
  - (void)refuse:(NSString *)what;
@@ -20,9 +20,27 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +- (void)noteSampledSurface:(NBTexture *)texture;
 +- (void)splitAfterEncoder;
  @end
++// The IOSurfaces this process rendered into (a render pass's attachment or resolve target), by ID: msp holds a piece only for the
++// surfaces it samples that never were one, whose contents the CPU fills (QuartzCore's icon images, clients' backing stores). Sampling
++// the render server's own offscreen surfaces then does not keep a frame's first passes from the GPU (root755: with every sampled
++// surface holding its piece, Control Center's pieces fell to none).
++static std::mutex gGpuWrittenLock;
++static std::unordered_set<uint32_t> gGpuWrittenSurfaces;
++static void noteGpuWrittenSurface(IOSurfaceRef surface) {
++ if(!surface)return;
++ const uint32_t id=IOSurfaceGetID(surface);
++ std::lock_guard<std::mutex> hold(gGpuWrittenLock);
++ if(gGpuWrittenSurfaces.size()<65536)gGpuWrittenSurfaces.insert(id);
++}
++static bool gpuWrittenSurface(IOSurfaceRef surface) {
++ const uint32_t id=IOSurfaceGetID(surface);
++ std::lock_guard<std::mutex> hold(gGpuWrittenLock);
++ return gGpuWrittenSurfaces.count(id)!=0;
++}
  // Diagnostic isolation: a completed wallpaper output remains visible while later
  // commands stay committed but unscheduled. PosterBoard is the manager, not a renderer.
-@@ -2578,7 +2585,8 @@ static uint64_t encodeCommandOf(id object) {
+ static bool freezeWallpaperOn() {
+@@ -2578,7 +2602,8 @@ static uint64_t encodeCommandOf(id object) {
              c.destination,c.destinationSlice,c.destinationLevel,c.destinationOrigin.data()) what:"single-sample resolve"];
           [self check:nmb_encoder_end(blit) what:"single-sample resolve end"];
           self->_resolveCopies.clear();
@@ -32,7 +50,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   encodeFlush();
  }
  - (void)insertDebugSignpost:(NSString *)s {(void)s;}
-@@ -2655,7 +2663,7 @@ static uint64_t encodeCommandOf(id object) {
+@@ -2655,7 +2680,7 @@ static uint64_t encodeCommandOf(id object) {
   }
   if(texture){[_commandBuffer own:texture];}
   [self dumpBind:texture index:index stage:stage+4];
@@ -41,7 +59,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(texture && gWatchSources)[_commandBuffer watchTexture:(NBTexture *)texture];
   ENCODE([self check:nmb_encoder_set_texture(self->_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index) what:"setTexture"]);
  }
-@@ -3067,7 +3075,7 @@ static bool filterDiag(NSString *name) {return logToStderr() && name && [name co
+@@ -3067,7 +3092,7 @@ static bool filterDiag(NSString *name) {return logToStderr() && name && [name co
    id o=objects[i];
    if(![o isKindOfClass:[NBTexture class]]){[self.commandBuffer refuse:@"missing or foreign blit texture"];return false;}
    [self.commandBuffer own:o];
@@ -50,7 +68,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   }
   return true;
  }
-@@ -3331,7 +3339,7 @@ static char kUserDictionaryKey;
+@@ -3331,7 +3356,7 @@ static char kUserDictionaryKey;
   if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}frontStage(traceNumber,0,1);}
   return self;
  }
@@ -59,7 +77,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  - (void)own:(id)resource {
   const NSUInteger before=_resourceOwners.count;
   [_resourceOwners addObject:resource];
-@@ -3431,8 +3439,9 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3431,8 +3456,9 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
   return encoder;
  }
  - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
@@ -71,7 +89,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type {
   if(type!=MTLDispatchTypeSerial){[self refuse:@"concurrent compute dispatch"];return nil;}
-@@ -3440,8 +3449,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3440,8 +3466,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
  }
  - (id<MTLBlitCommandEncoder>)blitCommandEncoder {
   gBlits++;encodedWork.blits++;
@@ -81,12 +99,12 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
   NmbRenderPassDescriptor pass={};
-@@ -3488,14 +3496,14 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3488,14 +3513,14 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
    const unsigned attachmentIndex=traceAttachment++;
    if(!a.texture)return true;
    if(![(id)a.texture isKindOfClass:[NBTexture class]])return false;
 -  NBTexture *texture=(NBTexture *)a.texture;if(texture.surface)[_surfaces addObject:texture];
-+  NBTexture *texture=(NBTexture *)a.texture;if(texture.surface)[self noteSurface:texture];
++  NBTexture *texture=(NBTexture *)a.texture;if(texture.surface){[self noteSurface:texture];noteGpuWrittenSurface(texture.surface);}
    [self own:texture];
    const size_t copiesBefore=resolveCopies.size();
    out.texture=texture.handle;out.level=a.level;out.slice=a.slice;out.depth_plane=a.depthPlane;out.load=a.loadAction;out.store=a.storeAction;
@@ -94,11 +112,11 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
     if(![(id)a.resolveTexture isKindOfClass:[NBTexture class]])return false;
     NBTexture *resolve=(NBTexture *)a.resolveTexture;
 -   [self own:resolve];if(resolve.surface)[_surfaces addObject:resolve];
-+   [self own:resolve];if(resolve.surface)[self noteSurface:resolve];
++   [self own:resolve];if(resolve.surface){[self noteSurface:resolve];noteGpuWrittenSurface(resolve.surface);}
     const bool resolves=a.storeAction==MTLStoreActionMultisampleResolve || a.storeAction==MTLStoreActionStoreAndMultisampleResolve;
     if(singleSample()) {
      if(resolves) {
-@@ -3550,8 +3558,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3550,8 +3575,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
    [self own:d.visibilityResultBuffer];
    pass.visibility=[(NBBuffer *)d.visibilityResultBuffer handle];
   }
@@ -108,7 +126,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(made) {
    ((NBRenderEncoder *)made).resolveCopies=std::move(resolveCopies);
    id<MTLTexture> t0=d.colorAttachments[0].texture;
-@@ -3720,6 +3727,46 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3720,6 +3744,50 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
   ENCODE([self submit]);
   encodeFlush();
  }
@@ -116,7 +134,11 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +// A texture over an IOSurface that an encoder reads: its CPU writes may go on until the commit (Metal's rule; QuartzCore fills icon images
 +// after binding them), and only the flush at -submit sees them all, so the piece that holds the encoder waits for the commit. Taken
 +// early, Settings' icons showed streaks of stale cache lines (root753; none without msp, root754).
-+- (void)noteSampledSurface:(NBTexture *)texture {if(texture)@synchronized(self){[_surfaces addObject:texture];pieceSampledSurface=YES;}}
++- (void)noteSampledSurface:(NBTexture *)texture {
++ if(!texture)return;
++ const bool gpuWritten=texture.surface && gpuWrittenSurface(texture.surface);
++ @synchronized(self){[_surfaces addObject:texture];if(!gpuWritten)pieceSampledSurface=YES;}
++}
 +// houji msp=N (render server only, off by default): every N encoders the runtime command buffer so far is committed as a piece of this
 +// one and its later encoders go into a new one of the same queue, so the GPU starts on a frame's first passes while the encoding
 +// thread lowers the rest. Before, a frame's GPU work began only at its commit, after the whole frame was lowered, and the GPU idled
