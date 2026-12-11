@@ -1901,6 +1901,9 @@ volatile uint32_t native_gpu_dcvs_reasons[10];
 // [7] the span in windows. macOS runs 55 to 61 never counted a wake boost, also not after 10 s without a submission (run61, 181 to
 // 191 s), so some window in every 80 ms shows work there and the GPU never counts as rested; [1] to [3] tell which kind of work.
 volatile uint32_t native_gpu_dcvs_windows[8];
+// The governor's windows, the newest 256: end us << 24 | busy us << 8 | level (console "gbusy").
+volatile uint64_t native_gpu_busy_ring[256];
+volatile uint32_t native_gpu_busy_count;
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 }
 uint64_t gpuBusyTicks() {
@@ -2006,6 +2009,16 @@ void gpuDcvsThread(void *, wait_result_t) {
         if (busyNs > ns) busyNs = ns;
         lastBusy = busy; lastT = t;
         if (!ns) continue;
+        // Every window, the newest 256 (about 4 s): its end (us since boot, the clock of the console's swaps and GESTURE AT) << 24 |
+        // the GMU's busy time in it (us, at most 65535) << 8 | the level it ran at. Console "gbusy": the GPU's own busy time per frame
+        // of an open, which the jobs' stamps (gtl) cannot give: a job's span holds its waits too.
+        {
+            uint64_t endNs = 0; absolutetime_to_nanoseconds(t, &endNs);
+            const uint64_t busyUs = busyNs / 1000 > 65535 ? 65535 : busyNs / 1000;
+            const uint32_t at = native_gpu_busy_count;
+            native_gpu_busy_ring[at & 255] = (endNs / 1000) << 24 | busyUs << 8 | (cur & 255);
+            native_gpu_busy_count = at + 1;
+        }
         winBusy += busyNs; winNs += ns; atLevel[cur] += ns;
         // Work in this window: 1 % of it busy or more, or jobs in the ring. A window with a trace of busy time and no job (every
         // idle window has one: 298 of 298 in a 10 s idle stretch, 1 us each) is rest, or the GPU never rests, the wake boost never

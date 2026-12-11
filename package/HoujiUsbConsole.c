@@ -1913,6 +1913,18 @@ static void command_line(void)
         } else printf("HOUJI DEBUG: shotr X Y W H\n");
     }
     else if (!strcmp(u.command,"swaps")) swaps_command();
+    else if (!strcmp(u.command,"gbusy")) {
+        /* The GPU governor's last 256 windows (GpuPowerProbe.cpp native_gpu_busy_ring), oldest first: each window's end on the swap
+         * clock (s), the GMU's busy time in it (us) and the level. gpubusy.py sums them over an open's frames. */
+        extern volatile uint64_t native_gpu_busy_ring[256];extern volatile uint32_t native_gpu_busy_count;
+        const uint32_t n=native_gpu_busy_count,k=n<256?n:256;
+        for (uint32_t i=n-k;i<n;i++) {
+            const uint64_t v=native_gpu_busy_ring[i&255],us=v>>24;
+            printf("HOUJI GBUSY t=%llu.%06llus %llu us L%llu\n",(unsigned long long)(us/1000000ull),(unsigned long long)(us%1000000ull),
+                   (unsigned long long)((v>>8)&0xffff),(unsigned long long)(v&255));
+            if (!((i+1)&31)) delay(1500);
+        }
+    }
     else if (!strcmp(u.command,"gop")) gop_command();
     else if (!strcmp(u.command,"disp") || !strcmp(u.command,"disp reset")) disp_command(u.command);
     else if (!strcmp(u.command,"rtc")) rtc_command();
