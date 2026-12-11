@@ -1,0 +1,29 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -5242,10 +5242,23 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
+ static NSUInteger countArgAnswer(id,SEL cmd,NSUInteger arg) {return (NSUInteger)askAnswer(cmd,arg);}
+ static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!=0;}
+ static BOOL (*gFamilyAnswer)(id,SEL,NSInteger);
++// houji: whether a call site is RenderBox's is kept per return address (64 slots, the address with bit 0 set for RenderBox; return
++// addresses are 4-byte aligned). dladdr on every call walked the loaded images under dyld's lock: QuartzCore asks supportsFamily: for
++// every layer it draws, and the lookups were 19 % of the render server's compositing thread while Control Center opened (houji root752).
++static std::atomic<uintptr_t> gFamilyCallers[64];
+ static BOOL familyForCaller(id self,SEL _cmd,NSInteger family) {
+  if(family>=1003 && family<2000) {   // MTLGPUFamilyApple3 and up
+-  Dl_info caller;
+-  if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/"))return NO;
++  const uintptr_t at=(uintptr_t)__builtin_return_address(0);
++  std::atomic<uintptr_t> &slot=gFamilyCallers[(at>>2)&63];
++  const uintptr_t kept=slot.load(std::memory_order_relaxed);
++  bool renderBox;
++  if((kept&~(uintptr_t)1)==at)renderBox=kept&1;
++  else {
++   Dl_info caller;
++   renderBox=dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/");
++   slot.store(at|(renderBox?1:0),std::memory_order_relaxed);
++  }
++  if(renderBox)return NO;
+  }
+  return gFamilyAnswer(self,_cmd,family);
+ }
