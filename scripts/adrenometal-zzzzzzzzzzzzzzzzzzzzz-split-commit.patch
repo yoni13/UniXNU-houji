@@ -1,0 +1,117 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2167,6 +2167,9 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+  uint32_t createCpu,createTid,commitCpu,commitTid;
+  BOOL earlyEligible;   // made by the render server's thread: its completed handlers may run at submission (see fireEarly)
+  std::vector<WatchedSource> watched;
++ // houji msp=N: the runtime command buffers this one committed ahead (pieces), and its encoders since the last piece; encoding thread.
++ std::vector<NmbCommandBuffer *> pieces;
++ uint32_t pieceEncoders;
+ }
+ @property(nonatomic) NmbCommandBuffer *handle;
+ @property(nonatomic,strong) NBQueue *queue;
+@@ -2201,6 +2204,8 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+ @property(nonatomic,strong) NSMutableArray<NSString *> *pipelineNames;
+ - (void)notePipeline:(NSString *)name;
+ - (void)refuse:(NSString *)what;
++- (void)noteSurface:(NBTexture *)texture;
++- (void)splitAfterEncoder;
+ @end
+ // Diagnostic isolation: a completed wallpaper output remains visible while later
+ // commands stay committed but unscheduled. PosterBoard is the manager, not a renderer.
+@@ -2578,7 +2583,8 @@ static uint64_t encodeCommandOf(id object) {
+             c.destination,c.destinationSlice,c.destinationLevel,c.destinationOrigin.data()) what:"single-sample resolve"];
+          [self check:nmb_encoder_end(blit) what:"single-sample resolve end"];
+          self->_resolveCopies.clear();
+-        });
++        }
++        [(NBCommandBuffer *)self->_commandBuffer splitAfterEncoder]);
+  encodeFlush();
+ }
+ - (void)insertDebugSignpost:(NSString *)s {(void)s;}
+@@ -2655,7 +2661,7 @@ static uint64_t encodeCommandOf(id object) {
+  }
+  if(texture){[_commandBuffer own:texture];}
+  [self dumpBind:texture index:index stage:stage+4];
+- if(texture && [(NBTexture *)texture surface])[_commandBuffer.surfaces addObject:texture];
++ if(texture && [(NBTexture *)texture surface])[(NBCommandBuffer *)_commandBuffer noteSurface:(NBTexture *)texture];
+  if(texture && gWatchSources)[_commandBuffer watchTexture:(NBTexture *)texture];
+  ENCODE([self check:nmb_encoder_set_texture(self->_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index) what:"setTexture"]);
+ }
+@@ -3067,7 +3073,7 @@ static bool filterDiag(NSString *name) {return logToStderr() && name && [name co
+   id o=objects[i];
+   if(![o isKindOfClass:[NBTexture class]]){[self.commandBuffer refuse:@"missing or foreign blit texture"];return false;}
+   [self.commandBuffer own:o];
+-  if([(NBTexture *)o surface])[self.commandBuffer.surfaces addObject:o];
++  if([(NBTexture *)o surface])[(NBCommandBuffer *)self.commandBuffer noteSurface:(NBTexture *)o];
+  }
+  return true;
+ }
+@@ -3331,7 +3337,7 @@ static char kUserDictionaryKey;
+  if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}frontStage(traceNumber,0,1);}
+  return self;
+ }
+-- (void)dealloc {DetailSpan timing(17,(uintptr_t)_handle);[self disown];nmb_command_buffer_release(_handle);}
++- (void)dealloc {DetailSpan timing(17,(uintptr_t)_handle);[self disown];nmb_command_buffer_release(_handle);for(NmbCommandBuffer *piece:pieces)nmb_command_buffer_release(piece);}
+ - (void)own:(id)resource {
+  const NSUInteger before=_resourceOwners.count;
+  [_resourceOwners addObject:resource];
+@@ -3488,14 +3494,14 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+   const unsigned attachmentIndex=traceAttachment++;
+   if(!a.texture)return true;
+   if(![(id)a.texture isKindOfClass:[NBTexture class]])return false;
+-  NBTexture *texture=(NBTexture *)a.texture;if(texture.surface)[_surfaces addObject:texture];
++  NBTexture *texture=(NBTexture *)a.texture;if(texture.surface)[self noteSurface:texture];
+   [self own:texture];
+   const size_t copiesBefore=resolveCopies.size();
+   out.texture=texture.handle;out.level=a.level;out.slice=a.slice;out.depth_plane=a.depthPlane;out.load=a.loadAction;out.store=a.storeAction;
+   if(a.resolveTexture) {
+    if(![(id)a.resolveTexture isKindOfClass:[NBTexture class]])return false;
+    NBTexture *resolve=(NBTexture *)a.resolveTexture;
+-   [self own:resolve];if(resolve.surface)[_surfaces addObject:resolve];
++   [self own:resolve];if(resolve.surface)[self noteSurface:resolve];
+    const bool resolves=a.storeAction==MTLStoreActionMultisampleResolve || a.storeAction==MTLStoreActionStoreAndMultisampleResolve;
+    if(singleSample()) {
+     if(resolves) {
+@@ -3720,6 +3726,40 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+  ENCODE([self submit]);
+  encodeFlush();
+ }
++- (void)noteSurface:(NBTexture *)texture {if(texture)@synchronized(self){[_surfaces addObject:texture];}}
++// houji msp=N (render server only, off by default): every N encoders the runtime command buffer so far is committed as a piece of this
++// one and its later encoders go into a new one of the same queue, so the GPU starts on a frame's first passes while the encoding
++// thread lowers the rest. Before, a frame's GPU work began only at its commit, after the whole frame was lowered, and the GPU idled
++// about a third of every Control Center open (houji root741-747: 9.7-10.5 ms of GPU work a frame, busy 65-72 %). The queue runs the
++// pieces in order and this command buffer's handlers go on its last one (-submit), so it completes after every piece. A piece carries
++// no handler; one the runtime refuses to commit fails the command buffer (refuse:), as an encoding error does. The surfaces met so far
++// are flushed before the piece, as -submit flushes them before the last one. Counted: gSplitPieces, gSplitRefused.
++static std::atomic<uint64_t> gSplitPieces,gSplitRefused;
++static uint32_t splitEvery() {
++ static int every=-1;
++ if(every<0) {
++  every=0;char args[1100]={};size_t size=sizeof args-1;
++  if(sysctlbyname("kern.bootargs",args,&size,nullptr,0)==0) {const char *at=strstr(args,"msp=");if(at)every=atoi(at+4);}
++  if(every<0 || every>1000)every=0;
++ }
++ return (uint32_t)every;
++}
++- (void)splitAfterEncoder {
++ const uint32_t every=splitEvery();
++ if(!every || !earlyEligible || self.encodeFailure || self.dumpReadback || freezeWallpaperOn())return;
++ if(++pieceEncoders<every)return;
++ pieceEncoders=0;
++ NmbCommandBuffer *next=nmb_command_buffer_new(_queue.handle);
++ if(!next)return;   // no new one: the rest stays in this one
++ NSSet *surfaces;@synchronized(self){surfaces=[_surfaces copy];}
++ if(surfaces.count)flushSurfaces([surfaces mutableCopy]);
++ NmbCommandBuffer *piece=_handle;
++ if(!nmb_command_buffer_commit(piece)) {
++  gSplitRefused++;nmb_command_buffer_release(next);
++  [self refuse:[@"split commit: " stringByAppendingString:lastError()]];return;
++ }
++ pieces.push_back(piece);_handle=next;gSplitPieces++;
++}
+ // The runtime's half of a commit, on the encoding thread after the command buffer's encoders.
+ - (void)submit {
+  DetailCommandScope commandScope(traceNumber);
