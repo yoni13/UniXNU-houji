@@ -97,6 +97,21 @@ leanlc187-191, root748-757; `scripts/adrenometal-zzzzzzzzzzzzzzzzzzzzz-split-com
   not help Control Center. What would make it both: knowing when the CPU writes into a sampled surface end (a per-surface write
   generation from the clients, or a copy of such surfaces at the bind), not taken.
 
+**The render pipeline cache** (gpu86-87, seeds leanlc192-193, root758-761;
+`scripts/adrenometal-zzzzzzzzzzzzzzzzzzzzzzz-pipeline-cache.patch`, on unless `mpc=0`): with the supportsFamily cache in, the next
+cost on the compositing thread was **pipeline creation, 18.9-20.6 % of its time** (root758, root760, two traced opens each: about
+138 ms an open of `create_reflecting` / `specialize_dynamic`): QuartzCore asked for the same render pipelines on every Control Center
+open and metal2vulkan specialized their shaders again each time. The front end now answers an equal request (each function's library,
+type, name and constant values; the descriptor's fixed fields; the options) with the pipeline, and the reflection, made the first time.
+Without the reflection in the cache (gpu86) QuartzCore's requests missed it (root760, still 20.6 %); with it (gpu87, root761) the first
+two opens of a boot 13.9 % (the first makings), and **after four opens no pipeline making left** in the compositing thread's profile
+(its largest plugin entries 2-4 %: encoder creation, own:, buffer bindings). Every open's hitch of re-making pipelines is gone after the
+first; not measured as fps (the boots below stopped at the guard).
+- Settings in root759 showed two short cyan streaks in the Appearance icon **without msp**: the stale-line streaks of root753 also
+  occur without the split, intermittently (root754 and root756 were clean). Not fixed.
+- root758-761 each stopped at the 74 C guard within 5-9 minutes (single readings 74.9-76.8 C; the battery icon showed charging), so
+  their fps runs are short (1-9 opens, 60-69 fps).
+
 **Path to 120 fps from here** (all three are needed; none is reached):
 1. CPU chain under 8.3 ms a frame at the 70 % clocks the thermal budget allows: about 40 % less encoding and compositing work per frame
    (per-draw cost in metal2vulkan's lowering; the compositing thread is Core Animation's own, partly calling into the plugin), or the
