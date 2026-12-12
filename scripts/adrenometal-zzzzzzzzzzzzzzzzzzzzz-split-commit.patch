@@ -1,7 +1,7 @@
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -2167,6 +2167,10 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+@@ -2167,6 +2167,11 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
   uint32_t createCpu,createTid,commitCpu,commitTid;
   BOOL earlyEligible;   // made by the render server's thread: its completed handlers may run at submission (see fireEarly)
   std::vector<WatchedSource> watched;
@@ -9,10 +9,11 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 + std::vector<NmbCommandBuffer *> pieces;
 + uint32_t pieceEncoders;
 + BOOL pieceSampledSurface;   // an encoder of the piece being encoded sampled a texture over an IOSurface (noteSampledSurface:)
++ std::vector<std::pair<IOSurfaceRef,uint32_t>> pieceSeeds;   // msp>=1000: each sampled surface's seed when a piece went ahead
  }
  @property(nonatomic) NmbCommandBuffer *handle;
  @property(nonatomic,strong) NBQueue *queue;
-@@ -2201,7 +2205,27 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
+@@ -2201,7 +2206,27 @@ static void dumpSurfacesOnce(NSSet *textures,NSSet *owners) {
  @property(nonatomic,strong) NSMutableArray<NSString *> *pipelineNames;
  - (void)notePipeline:(NSString *)name;
  - (void)refuse:(NSString *)what;
@@ -40,7 +41,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  // Diagnostic isolation: a completed wallpaper output remains visible while later
  // commands stay committed but unscheduled. PosterBoard is the manager, not a renderer.
  static bool freezeWallpaperOn() {
-@@ -2578,7 +2602,8 @@ static uint64_t encodeCommandOf(id object) {
+@@ -2578,7 +2603,8 @@ static uint64_t encodeCommandOf(id object) {
              c.destination,c.destinationSlice,c.destinationLevel,c.destinationOrigin.data()) what:"single-sample resolve"];
           [self check:nmb_encoder_end(blit) what:"single-sample resolve end"];
           self->_resolveCopies.clear();
@@ -50,7 +51,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   encodeFlush();
  }
  - (void)insertDebugSignpost:(NSString *)s {(void)s;}
-@@ -2655,7 +2680,7 @@ static uint64_t encodeCommandOf(id object) {
+@@ -2655,7 +2681,7 @@ static uint64_t encodeCommandOf(id object) {
   }
   if(texture){[_commandBuffer own:texture];}
   [self dumpBind:texture index:index stage:stage+4];
@@ -59,7 +60,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(texture && gWatchSources)[_commandBuffer watchTexture:(NBTexture *)texture];
   ENCODE([self check:nmb_encoder_set_texture(self->_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index) what:"setTexture"]);
  }
-@@ -3067,7 +3092,7 @@ static bool filterDiag(NSString *name) {return logToStderr() && name && [name co
+@@ -3067,7 +3093,7 @@ static bool filterDiag(NSString *name) {return logToStderr() && name && [name co
    id o=objects[i];
    if(![o isKindOfClass:[NBTexture class]]){[self.commandBuffer refuse:@"missing or foreign blit texture"];return false;}
    [self.commandBuffer own:o];
@@ -68,7 +69,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   }
   return true;
  }
-@@ -3331,7 +3356,7 @@ static char kUserDictionaryKey;
+@@ -3331,7 +3357,7 @@ static char kUserDictionaryKey;
   if(self){traceNumber=++gFrameNumber;createdUs=nowUs();createCpu=threadCpuUs();createTid=threadIdLow();earlyEligible=onRenderServerThread();if(earlyEligible){pthread_t none=nullptr;gEncodeReference.compare_exchange_strong(none,pthread_self());traceThread(1);}frontStage(traceNumber,0,1);}
   return self;
  }
@@ -77,7 +78,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  - (void)own:(id)resource {
   const NSUInteger before=_resourceOwners.count;
   [_resourceOwners addObject:resource];
-@@ -3431,8 +3456,9 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3431,8 +3457,9 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
   return encoder;
  }
  - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
@@ -89,7 +90,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type {
   if(type!=MTLDispatchTypeSerial){[self refuse:@"concurrent compute dispatch"];return nil;}
-@@ -3440,8 +3466,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3440,8 +3467,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
  }
  - (id<MTLBlitCommandEncoder>)blitCommandEncoder {
   gBlits++;encodedWork.blits++;
@@ -99,7 +100,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  }
  - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
   NmbRenderPassDescriptor pass={};
-@@ -3488,14 +3513,14 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3488,14 +3514,14 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
    const unsigned attachmentIndex=traceAttachment++;
    if(!a.texture)return true;
    if(![(id)a.texture isKindOfClass:[NBTexture class]])return false;
@@ -116,7 +117,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
     const bool resolves=a.storeAction==MTLStoreActionMultisampleResolve || a.storeAction==MTLStoreActionStoreAndMultisampleResolve;
     if(singleSample()) {
      if(resolves) {
-@@ -3550,8 +3575,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3550,8 +3576,7 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
    [self own:d.visibilityResultBuffer];
    pass.visibility=[(NBBuffer *)d.visibilityResultBuffer handle];
   }
@@ -126,7 +127,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(made) {
    ((NBRenderEncoder *)made).resolveCopies=std::move(resolveCopies);
    id<MTLTexture> t0=d.colorAttachments[0].texture;
-@@ -3720,6 +3744,50 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3720,6 +3745,57 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
   ENCODE([self submit]);
   encodeFlush();
  }
@@ -146,27 +147,34 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +// pieces in order and this command buffer's handlers go on its last one (-submit), so it completes after every piece. A piece carries
 +// no handler; one the runtime refuses to commit fails the command buffer (refuse:), as an encoding error does. The surfaces met so far
 +// are flushed before the piece, as -submit flushes them before the last one. Counted: gSplitPieces, gSplitRefused.
-+static std::atomic<uint64_t> gSplitPieces,gSplitRefused;
-+static uint32_t splitEvery() {
++static std::atomic<uint64_t> gSplitPieces,gSplitRefused,gSplitHeld,gSeedChecked,gSeedChanged,gSplitBuffers;
++// msp=N: a piece every N encoders, held where it sampled a CPU-filled surface. msp=1000+N (diagnostic): no hold, and each surface the
++// command buffer sampled has its IOSurface seed (bumped by every CPU lock for writing) noted when a piece goes ahead and compared at the
++// commit: a change is a CPU write after a piece that may read the surface was submitted (counted in gSeedChanged, written to
++// m2v/msp.txt every 200 command buffers).
++static uint32_t splitArg() {
 + static int every=-1;
 + if(every<0) {
 +  every=0;char args[1100]={};size_t size=sizeof args-1;
 +  if(sysctlbyname("kern.bootargs",args,&size,nullptr,0)==0) {const char *at=strstr(args,"msp=");if(at)every=atoi(at+4);}
-+  if(every<0 || every>1000)every=0;
++  if(every<0 || every>2000)every=0;
 + }
 + return (uint32_t)every;
 +}
++static uint32_t splitEvery() {return splitArg()%1000;}
++static bool splitUnheld() {return splitArg()>=1000;}
 +- (void)splitAfterEncoder {
 + const uint32_t every=splitEvery();
 + if(!every || !earlyEligible || self.encodeFailure || self.dumpReadback || freezeWallpaperOn())return;
 + BOOL sampled;@synchronized(self){sampled=pieceSampledSurface;}
-+ if(sampled)return;   // this piece and the rest go at the commit
++ if(sampled && !splitUnheld()){gSplitHeld++;return;}   // this piece and the rest go at the commit
 + if(++pieceEncoders<every)return;
 + pieceEncoders=0;
 + NmbCommandBuffer *next=nmb_command_buffer_new(_queue.handle);
 + if(!next)return;   // no new one: the rest stays in this one
 + NSSet *surfaces;@synchronized(self){surfaces=[_surfaces copy];}
 + if(surfaces.count)flushSurfaces([surfaces mutableCopy]);
++ if(splitUnheld())for(NBTexture *texture in surfaces)if(texture.surface)pieceSeeds.push_back({texture.surface,IOSurfaceGetSeed(texture.surface)});
 + NmbCommandBuffer *piece=_handle;
 + if(!nmb_command_buffer_commit(piece)) {
 +  gSplitRefused++;nmb_command_buffer_release(next);
@@ -177,3 +185,21 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  // The runtime's half of a commit, on the encoding thread after the command buffer's encoders.
  - (void)submit {
   DetailCommandScope commandScope(traceNumber);
+@@ -3737,6 +3813,17 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+  }
+  if(!self.encodeFailure) {
+   frontStage(traceNumber,self.commitIndex,4);
++  if(!pieceSeeds.empty()) {
++   for(const auto &seen:pieceSeeds){gSeedChecked++;if(IOSurfaceGetSeed(seen.first)!=seen.second)gSeedChanged++;}
++   pieceSeeds.clear();
++  }
++  if(earlyEligible && splitArg() && (++gSplitBuffers%200)==0)
++   if(FILE *f=fopen("/private/var/mobile/Library/Caches/com.apple.backboardd/m2v/msp.txt","a")) {
++    fprintf(f,"buffers %llu pieces %llu held %llu refused %llu seeds checked %llu changed %llu\n",(unsigned long long)gSplitBuffers.load(),
++            (unsigned long long)gSplitPieces.load(),(unsigned long long)gSplitHeld.load(),(unsigned long long)gSplitRefused.load(),
++            (unsigned long long)gSeedChecked.load(),(unsigned long long)gSeedChanged.load());
++    fclose(f);
++   }
+   const uint64_t flushed=flushSurfaces(_surfaces);
+   frontStage(traceNumber,self.commitIndex,5,flushed,(uint32_t)_surfaces.count);
+   if(gLogTextures)dumpSurfacesOnce(_surfaces,_resourceOwners);

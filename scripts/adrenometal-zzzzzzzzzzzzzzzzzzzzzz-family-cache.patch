@@ -1,7 +1,7 @@
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -5271,10 +5271,23 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
+@@ -5290,10 +5290,23 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
  static NSUInteger countArgAnswer(id,SEL cmd,NSUInteger arg) {return (NSUInteger)askAnswer(cmd,arg);}
  static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!=0;}
  static BOOL (*gFamilyAnswer)(id,SEL,NSInteger);
