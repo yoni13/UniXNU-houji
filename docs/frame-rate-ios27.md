@@ -126,6 +126,27 @@ first; not measured as fps (the boots below stopped at the guard).
   Control Center differs from the reference only in the battery percentage text; 74.9 fps over 11 opens, GPU busy 71 %; gpuf hangs 0,
   faults 0; peak 71.8 C. The difference from root762's 85.2 fps (the same pieces, none held in either) is between boots, not explained.
 
+**Rendering at 800 x 1780 and stretching (`rs=2`, opt-in)** (kernel f5f1317 with `scripts/unixnu-gop-scale.patch`, GPU userspace
+gpu90 with `scripts/adrenometal-zzzzzzzzzzzzzzzzzzzzzzzz-scale3.patch`, seed leanlc196, root764):
+- *How.* The display driver gives the family 800 x 1780 (`installBootDimensions`), keeps the panel's 1200 x 2670 for its copies and
+  turns direct scanout off; the probe publishes UI scale 2 instead of the line's 3 (`/chosen display-scale`), so the UI keeps
+  400 x 890 points. The GPU client's new kernel `scanout_scale3` stretches each frame 1.5x (every 3 panel pixels from source pixels
+  2k, the mean of 2k and 2k+1, and 2k+1, rows alike; one thread a panel pixel); the CPU copy (before the GPU client) takes the nearest
+  pixel. Half-float frames are refused under rs=2. Touch is unchanged (normalized). Boot line 978 bytes.
+- *Checked.* Log `HOUJI RS: rendering 800x1780, stretched to the 1200x2670 panel`; home screen, Settings, Control Center and Spotlight
+  laid out as before (same point positions), text slightly softer at full size; a tap on the Settings icon opened Settings; gpuf hangs
+  0, faults 0; peak 69.2 C, no guard stop.
+- *Control Center opens:* **92.3 fps over 10 opens** (83.0-98.9), GPU busy 82 %, 8.84 ms a frame (root763, the same build at 3x:
+  74.9 fps, 9.82 ms).
+- *Slow drags* (`drag.sh`, 8): 72-94 fps, median frame 8.0 ms in the warm set (9.0 on root763), still 12-20 frames over 17 ms per
+  drag (root763 11-13), first frame 70-103 ms. The GPU stays saturated mid-drag: busy a median 15.6 ms of each 16.7 ms window (root763
+  15.4).
+- *Why so little:* 44 % of the pixels saved about 1 ms of about 10 ms a frame. The GPU's frame is mostly fixed costs that do not scale
+  with pixels: job heads and tails (about 0.6 ms a job, several jobs a frame) and the scanout copy, which still writes the whole
+  12.8 MB panel (root399's copyshare: 2-2.5 ms a frame; in one 30 ms window of root763 and of root764 the job after each offer ran
+  4.7-5.1 ms, not separated into copy and other work). Not profiled further.
+- **Decision:** `rs=2` stays opt-in (softer text for about 10 % GPU time; opens faster, drags not measurably smoother).
+
 **Path to 120 fps from here** (all three are needed; none is reached):
 1. CPU chain under 8.3 ms a frame at the 70 % clocks the thermal budget allows: about 40 % less encoding and compositing work per frame
    (per-draw cost in metal2vulkan's lowering; the compositing thread is Core Animation's own, partly calling into the plugin), or the
