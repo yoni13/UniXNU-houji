@@ -146,6 +146,21 @@ gpu90 with `scripts/adrenometal-zzzzzzzzzzzzzzzzzzzzzzzz-scale3.patch`, seed lea
   12.8 MB panel (root399's copyshare: 2-2.5 ms a frame; in one 30 ms window of root763 and of root764 the job after each offer ran
   4.7-5.1 ms, not separated into copy and other work). Not profiled further.
 - **Decision:** `rs=2` stays opt-in (softer text for about 10 % GPU time; opens faster, drags not measurably smoother).
+- **Reverted** (9f7e723) after the owner's own test on root765: the lag and stutter stayed.
+
+**The scanout copy on the CPU (`scc=N`, opt-in)** (kernel f7244a6 with `scripts/unixnu-gop-scc.patch`: the GPU client's writable view
+of the scanout write-combined; GPU userspace gpu91 with `scripts/adrenometal-zzzzzzzzzzzzzzzzzzzzzzzz-cpu-copy.patch`; seed leanlc197;
+root766, `scc=2`):
+- The presenter commits a one-word fill on its queue and waits for it (the same ordering the GPU copy relied on), then copies the
+  frame with NEON in N bands (`dispatch_apply`), alpha forced, and returns; no GPU copy.
+- Correct: Settings' grab identical to the reference (CRC 37a7e715, 0 pixels); Control Center and Spotlight as usual; hangs 0,
+  faults 0.
+- **No gain:** 75.2 fps over 9 opens, GPU 9.71 ms a frame (root763 74.9 fps, 9.82 ms). The copy's GPU cost was its 0.42 ms kernel
+  (root410's accounting), not the 2-5 ms read off job lengths. Peak 74.1 C, guard stop at 453 s. Stays opt-in, off.
+- What is left of the fixed cost a frame (root410): about 1.7 ms of primary command buffer boundaries (140 primaries, one per
+  Metal encoder, each with Turnip's `tu_init_hw`, an autotune copy and a status write) and 0.33 ms of flushes; the rest (5.3 ms
+  passes, 1.3 small passes) is shader work. The boundaries go only by recording several encoders into one primary (`mj=1`, which
+  turns itself off on Control Center's continuations).
 
 **Path to 120 fps from here** (all three are needed; none is reached):
 1. CPU chain under 8.3 ms a frame at the 70 % clocks the thermal budget allows: about 40 % less encoding and compositing work per frame
