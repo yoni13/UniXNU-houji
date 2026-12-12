@@ -127,7 +127,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   if(made) {
    ((NBRenderEncoder *)made).resolveCopies=std::move(resolveCopies);
    id<MTLTexture> t0=d.colorAttachments[0].texture;
-@@ -3720,6 +3745,57 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3720,6 +3745,66 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
   ENCODE([self submit]);
   encodeFlush();
  }
@@ -138,7 +138,8 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +- (void)noteSampledSurface:(NBTexture *)texture {
 + if(!texture)return;
 + const bool gpuWritten=texture.surface && gpuWrittenSurface(texture.surface);
-+ @synchronized(self){[_surfaces addObject:texture];if(!gpuWritten)pieceSampledSurface=YES;}
++ const bool late=!gpuWritten && texture.surface && lateWritten(texture.surface);
++ @synchronized(self){[_surfaces addObject:texture];if(late)pieceSampledSurface=YES;}
 +}
 +// houji msp=N (render server only, off by default): every N encoders the runtime command buffer so far is committed as a piece of this
 +// one and its later encoders go into a new one of the same queue, so the GPU starts on a frame's first passes while the encoding
@@ -148,16 +149,24 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 +// no handler; one the runtime refuses to commit fails the command buffer (refuse:), as an encoding error does. The surfaces met so far
 +// are flushed before the piece, as -submit flushes them before the last one. Counted: gSplitPieces, gSplitRefused.
 +static std::atomic<uint64_t> gSplitPieces,gSplitRefused,gSplitHeld,gSeedChecked,gSeedChanged,gSplitBuffers;
-+// msp=N: a piece every N encoders, held where it sampled a CPU-filled surface. msp=1000+N (diagnostic): no hold, and each surface the
-+// command buffer sampled has its IOSurface seed (bumped by every CPU lock for writing) noted when a piece goes ahead and compared at the
-+// commit: a change is a CPU write after a piece that may read the surface was submitted (counted in gSeedChanged, written to
-+// m2v/msp.txt every 200 command buffers).
++// A piece every msp=N encoders (default 16; msp=0 off). Each surface the command buffer sampled has its IOSurface seed (bumped by every
++// CPU lock for writing) noted when a piece goes ahead and compared at the commit: a change is a CPU write after a piece that may read the
++// surface was submitted. Such a surface is remembered (gLateWritten), and a piece that samples it waits for the commit from then on.
++// root762 (msp=1016, no hold): 0 changes in 10836 checks over 3439 pieces, Settings' icons clean in 7 of 7 grabs, Control Center
++// 85.2 fps over 12 opens with the GPU busy 84 % (63-73 fps and 64-72 % without pieces). msp=1000+N: no hold at all (diagnostic).
++// Counts in m2v/msp.txt every 200 command buffers.
++static std::mutex gLateWrittenLock;
++static std::unordered_set<uint32_t> gLateWritten;
++static bool lateWritten(IOSurfaceRef surface) {
++ std::lock_guard<std::mutex> hold(gLateWrittenLock);
++ return gLateWritten.count(IOSurfaceGetID(surface))!=0;
++}
 +static uint32_t splitArg() {
 + static int every=-1;
 + if(every<0) {
-+  every=0;char args[1100]={};size_t size=sizeof args-1;
++  every=16;char args[1100]={};size_t size=sizeof args-1;
 +  if(sysctlbyname("kern.bootargs",args,&size,nullptr,0)==0) {const char *at=strstr(args,"msp=");if(at)every=atoi(at+4);}
-+  if(every<0 || every>2000)every=0;
++  if(!isRenderServer() || every<0 || every>2000)every=0;
 + }
 + return (uint32_t)every;
 +}
@@ -174,7 +183,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 + if(!next)return;   // no new one: the rest stays in this one
 + NSSet *surfaces;@synchronized(self){surfaces=[_surfaces copy];}
 + if(surfaces.count)flushSurfaces([surfaces mutableCopy]);
-+ if(splitUnheld())for(NBTexture *texture in surfaces)if(texture.surface)pieceSeeds.push_back({texture.surface,IOSurfaceGetSeed(texture.surface)});
++ for(NBTexture *texture in surfaces)if(texture.surface)pieceSeeds.push_back({texture.surface,IOSurfaceGetSeed(texture.surface)});
 + NmbCommandBuffer *piece=_handle;
 + if(!nmb_command_buffer_commit(piece)) {
 +  gSplitRefused++;nmb_command_buffer_release(next);
@@ -185,12 +194,19 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  // The runtime's half of a commit, on the encoding thread after the command buffer's encoders.
  - (void)submit {
   DetailCommandScope commandScope(traceNumber);
-@@ -3737,6 +3813,17 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
+@@ -3737,6 +3822,24 @@ static bool asyncSubmit() {static const bool on=getenv("NATIVE_METAL_ASYNC_SUBMI
   }
   if(!self.encodeFailure) {
    frontStage(traceNumber,self.commitIndex,4);
 +  if(!pieceSeeds.empty()) {
-+   for(const auto &seen:pieceSeeds){gSeedChecked++;if(IOSurfaceGetSeed(seen.first)!=seen.second)gSeedChanged++;}
++   for(const auto &seen:pieceSeeds) {
++    gSeedChecked++;
++    if(IOSurfaceGetSeed(seen.first)!=seen.second) {
++     gSeedChanged++;
++     std::lock_guard<std::mutex> hold(gLateWrittenLock);
++     if(gLateWritten.size()<65536)gLateWritten.insert(IOSurfaceGetID(seen.first));
++    }
++   }
 +   pieceSeeds.clear();
 +  }
 +  if(earlyEligible && splitArg() && (++gSplitBuffers%200)==0)

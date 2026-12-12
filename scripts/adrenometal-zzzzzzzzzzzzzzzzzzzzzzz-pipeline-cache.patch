@@ -1,7 +1,7 @@
 diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
 --- a/NativeBridgeMetalFrontend.mm
 +++ b/NativeBridgeMetalFrontend.mm
-@@ -5094,6 +5094,27 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5110,6 +5110,27 @@ static void reportUnreadableLibrary(NSString *path) {
  - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error {
   return [(id<MTLDevice>)self newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:error];
  }
@@ -29,7 +29,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
  - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
                                                          reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
   if(reflection)*reflection=nil;
-@@ -5106,6 +5127,24 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5122,6 +5143,24 @@ static void reportUnreadableLibrary(NSString *path) {
   }
   std::vector<NmbBinaryArchive *> archives;
   if(!pipelineArchives(d.binaryArchives,archives,error)){delete p;return nil;}
@@ -54,7 +54,7 @@ diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
   const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
   const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
   uint64_t cacheBefore[10]={};if(!gJournalPath.empty())nmb_device_work_stats(gDevice,cacheBefore);
-@@ -5159,6 +5198,11 @@ static void reportUnreadableLibrary(NSString *path) {
+@@ -5175,6 +5214,11 @@ static void reportUnreadableLibrary(NSString *path) {
   NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;state.stateFormat=(uint32_t)d.colorAttachments[0].pixelFormat;gPipelines++;if(error)*error=nil;
   state.functionName=[NSString stringWithFormat:@"%@/%@",d.vertexFunction.name?:@"-",d.fragmentFunction.name?:@"-"];
   if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
