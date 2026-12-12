@@ -112,6 +112,20 @@ first; not measured as fps (the boots below stopped at the guard).
 - root758-761 each stopped at the 74 C guard within 5-9 minutes (single readings 74.9-76.8 C; the battery icon showed charging), so
   their fps runs are short (1-9 opens, 60-69 fps).
 
+**Frame pieces made safe and on by default** (gpu88-89, seeds leanlc194-195, root762-763):
+- *Did the CPU write a surface after a piece that samples it went ahead?* gpu88 (`msp=1016`: pieces every 16 encoders, no hold) notes
+  each sampled surface's IOSurface seed (bumped by every CPU lock for writing) when a piece goes ahead and compares it at the commit:
+  root762, **0 changes in 10836 checks over 3439 pieces**; Settings' icon column identical to the clean reference (CRC 37a7e715) in the
+  visual check and in 6 of 6 further grabs; Control Center's grab differs from root756's only in the battery percentage and 1-level rim
+  pixels. **85.2 fps over 12 opens** (75.2-89.4), GPU busy 84 %, 326 GPU jobs per open, peak 69.6 C, no guard stop.
+- So the icon streaks of root753 (pieces) and root759 (no pieces) are an intermittent fault of their own, not a CPU write after a piece;
+  not explained.
+- gpu89: pieces **on by default** (16 encoders; `msp=0` off, `msp=N` other sizes, `msp=1000+N` no hold); a surface whose seed changed
+  after a piece went ahead is remembered and later pieces that sample it wait for the commit (none so far). root763 (default line, no
+  msp): 9682 pieces, 0 held, 0 refused, **0 seed changes in 29113 checks**; Settings' icons clean in 7 of 7 grabs (CRC 37a7e715);
+  Control Center differs from the reference only in the battery percentage text; 74.9 fps over 11 opens, GPU busy 71 %; gpuf hangs 0,
+  faults 0; peak 71.8 C. The difference from root762's 85.2 fps (the same pieces, none held in either) is between boots, not explained.
+
 **Path to 120 fps from here** (all three are needed; none is reached):
 1. CPU chain under 8.3 ms a frame at the 70 % clocks the thermal budget allows: about 40 % less encoding and compositing work per frame
    (per-draw cost in metal2vulkan's lowering; the compositing thread is Core Animation's own, partly calling into the plugin), or the
