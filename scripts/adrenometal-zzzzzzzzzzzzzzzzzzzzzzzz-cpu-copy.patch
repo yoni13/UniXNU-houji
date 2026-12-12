@@ -1,0 +1,98 @@
+diff --git a/GpuScanoutPresenter.h b/GpuScanoutPresenter.h
+--- a/GpuScanoutPresenter.h
++++ b/GpuScanoutPresenter.h
+@@ -16,6 +16,7 @@
+ #include <stdint.h>
+ #include <string.h>
+ #include <atomic>
++#include <arm_neon.h>
+ #include "../GopFramebuffer/NativeGOPWire.h"
+ #include "../GopFramebuffer/NativeHalfCodes.h"
+ 
+@@ -95,6 +96,7 @@ public:
+         target_ = validScanout() && queue_ ? [device_ newBufferWithBytesNoCopy:scanout_.base length:scanout_.bytes
+                                                                        options:MTLResourceStorageModeShared deallocator:nil] : nil;
+         convert_ = nil; opaque_ = nil; convertFailed_ = false; opaqueFailed_ = false; opaque4_ = nil; opaque4Failed_ = false;
++        fence_ = nil;
+         tables_[0] = nil; tables_[1] = nil;
+         for (Source &s : sources_) s = Source{};
+         if (FILE *f = fopen("/private/var/mobile/Library/Caches/com.apple.backboardd/m2v/copy-errors.txt", "a")) {
+@@ -114,6 +116,7 @@ public:
+             frame.width != scanout_.width || frame.height != scanout_.height || frame.stride < row ||
+             (size_t)frame.height > frame.bytes / frame.stride || frame.stride * (frame.height - 1) + row > frame.bytes) return kBadFrame;
+         const uint32_t rows = gHalfRows.load(std::memory_order_relaxed) ? frame.height / 2 : frame.height;
++        if (houjiScc() && !(scanout_.stride & 15)) return cpuCopy(frame, rows);
+         id<MTLBuffer> source = sourceFor(frame);
+         if (!source) return kNoResource;
+         // houji: boot argument hs bit 2, the copy four pixels a thread (scanout_opaque4); scanout_opaque where it is off or fails.
+@@ -177,6 +180,61 @@ public:
+         [commands commit];
+         return finishCopy(commands);
+     }
++    // houji scc=N (opt-in): the CPU copies a BGRA frame instead of the GPU, in N bands on as many threads (scc=1 one, on this one).
++    // The GPU's copy cost a frame its kernel and the drain of 12.8 MB of non-cacheable writes behind it (about 2-2.5 ms of the GPU's
++    // 10 ms frame, root399). A one-word fill on this queue is committed and waited for first: it runs after every command buffer the
++    // render server submitted before this frame was offered, the same order the GPU's copy relied on. The surface is read through this
++    // task's cacheable mapping of it (the GPU's writes are IO-coherent); the scanout is mapped write-combined under scc
++    // (NativeGOPPresenter, unixnu-gop-scc.patch). Alpha forced to 0xff as scanout_opaque does.
++    static unsigned houjiScc() {
++        static int scc = -1;
++        if (scc < 0) {
++            char args[1100] = {};
++            size_t size = sizeof args - 1;
++            const char *at = sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0 ? args : nullptr;
++            while (at && (at = strstr(at, "scc=")) && at != args && at[-1] != ' ') at += 4;
++            scc = at && at[4] >= '1' && at[4] <= '8' ? at[4] - '0' : 0;
++        }
++        return (unsigned)scc;
++    }
++    static void copyRow(uint32_t *to, const uint32_t *from, uint32_t width) {
++        const uint32x4_t opaque = vdupq_n_u32(0xff000000u);
++        uint32_t x = 0;
++        for (; x + 16 <= width; x += 16) {
++            uint32x4x4_t v = vld1q_u32_x4(from + x);
++            v.val[0] = vorrq_u32(v.val[0], opaque);
++            v.val[1] = vorrq_u32(v.val[1], opaque);
++            v.val[2] = vorrq_u32(v.val[2], opaque);
++            v.val[3] = vorrq_u32(v.val[3], opaque);
++            vst1q_u32_x4(to + x, v);
++        }
++        for (; x < width; ++x) to[x] = from[x] | 0xff000000u;
++    }
++    Result cpuCopy(const Frame &frame, uint32_t rows) {
++        if (!fence_) fence_ = [device_ newBufferWithLength:256 options:MTLResourceStorageModePrivate];
++        id<MTLCommandBuffer> commands = fence_ ? [queue_ commandBuffer] : nil;
++        id<MTLBlitCommandEncoder> blit = commands ? [commands blitCommandEncoder] : nil;
++        if (!blit) return kNoResource;
++        [blit fillBuffer:fence_ range:NSMakeRange(0, 4) value:(uint8_t)++fenceValue_];
++        [blit endEncoding];
++        [commands commit];
++        const Result waited = finishCopy(commands);
++        if (waited != kOk) return waited;
++        const unsigned bands = houjiScc();
++        const uint8_t *from = (const uint8_t *)frame.base;
++        uint8_t *to = (uint8_t *)scanout_.base;
++        const size_t fromStride = frame.stride, toStride = scanout_.stride;
++        const uint32_t width = frame.width;
++        void (^band)(size_t) = ^(size_t b) {
++            const uint32_t y0 = (uint32_t)((uint64_t)rows * b / bands), y1 = (uint32_t)((uint64_t)rows * (b + 1) / bands);
++            for (uint32_t y = y0; y < y1; ++y)
++                copyRow((uint32_t *)(to + (size_t)y * toStride), (const uint32_t *)(from + (size_t)y * fromStride), width);
++        };
++        if (bands <= 1) band(0);
++        else dispatch_apply(bands, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), band);
++        __asm__ volatile("dsb st" ::: "memory");
++        return kOk;
++    }
+     // A half-float frame: one thread per pixel, 16 x 8 threads a group (the kernel skips threads past the edges).
+     Result convert(const Frame &frame) {
+         const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 8;
+@@ -260,6 +318,8 @@ private:
+     id<MTLComputePipelineState> convert_ = nil, opaque_ = nil;
+     id<MTLComputePipelineState> opaque4_ = nil;   // houji: scanout_opaque4 (hs bit 2)
+     bool opaque4Failed_ = false;
++    id<MTLBuffer> fence_ = nil;   // houji: scc's one-word fill
++    uint8_t fenceValue_ = 0;
+     static unsigned houjiHs() {
+         static int hs = -1;
+         if (hs < 0) {

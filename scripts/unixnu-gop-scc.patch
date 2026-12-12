@@ -1,0 +1,14 @@
+diff --git a/drivers/GopFramebuffer/NativeGOPPresenter.cpp b/drivers/GopFramebuffer/NativeGOPPresenter.cpp
+--- a/drivers/GopFramebuffer/NativeGOPPresenter.cpp
++++ b/drivers/GopFramebuffer/NativeGOPPresenter.cpp
+@@ -358,5 +358,9 @@ IOReturn NativeGOPClient::clientMemoryForType(UInt32 type,IOOptionBits *options,
+     // Type 1: the scanout itself, writable, for the GPU to write; only in GPU mode, where no CPU copy exists.
+     if(type==NGP_MEMORY_SCANOUT_RW && !controller->gpuMode)return kIOReturnUnsupported;
+     *memory=controller->mapping->getMemoryDescriptor();if(!*memory)return kIOReturnNoMemory;
+-    (*memory)->retain();if(type!=NGP_MEMORY_SCANOUT_RW)*options|=kIOMapReadOnly;return kIOReturnSuccess;
++    (*memory)->retain();if(type!=NGP_MEMORY_SCANOUT_RW)*options|=kIOMapReadOnly;
++    // houji scc=N: the GPU client copies frames with the CPU (GpuScanoutPresenter.h cpuCopy), so its writable view is write-combined:
++    // stores to the default uncached view went out one transaction each.
++    {unsigned scc=0;PE_parse_boot_argn("scc",&scc,sizeof scc);if(scc && type==NGP_MEMORY_SCANOUT_RW)*options=(*options&~kIOMapCacheMask)|kIOMapWriteCombineCache;}
++    return kIOReturnSuccess;
+ }
