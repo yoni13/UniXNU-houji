@@ -540,6 +540,9 @@ __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *obj
     native_legacy_gop_mapping_checkpoint();
     unsigned enabled=0;PE_parse_boot_argn("offline-legacy-unit-scale",&enabled,sizeof(enabled));
     if(!enabled)return true;
+    // houji rs=2 (scripts/unixnu-gop-scale.patch): the compositor renders 800 x 1780 for the 1200 x 2670 panel, so the UI scale that keeps
+    // 400 x 890 points is 2, not the line's 3.
+    {unsigned rs=0;PE_parse_boot_argn("rs",&rs,sizeof(rs));if(rs==2 && enabled==3)enabled=2;}
     native_legacy_unit_scale_calls=native_legacy_unit_scale_calls+1;native_legacy_unit_scale_status=1;
     unsigned phase=0;PE_parse_boot_argn("offline-legacy-phase",&phase,sizeof(phase));
     PE_Video video={};

@@ -1,0 +1,99 @@
+diff --git a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+--- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
++++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+@@ -232,6 +232,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     uint64_t traceRequestIds[8];
+     uint64_t traceNextRequest=0;
+     uint64_t traceId(const OriginalLegacySwapRequest *r) {for(unsigned i=0;i<8;++i)if(validated[i]==r){if(!traceRequestIds[i])traceRequestIds[i]=++traceNextRequest;return traceRequestIds[i];}return 0;}
++    // houji rs=2: the compositor renders at two thirds of the panel's size in each direction (800 x 1780 for the 1200 x 2670 panel, UI scale
++    // 2 for the same 400 x 890 points) and every frame is stretched to the panel (the GPU client's scanout_scale3, or the CPU copy below).
++    // The family's display size is the rendered one; the panel's size is kept here for the copies. No direct scanout. Zeroed like
++    // validatedAt (no initializers).
++    bool scaled;
++    uint32_t panelWidth,panelHeight;
+     uint64_t validatedAt[8];   // no initializer: IOKit objects are allocated zeroed, and a member memset would push the constructor's call to the original C2 out of the binding check's window
+     static uint64_t nowUs() {uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time(),&ns);return ns/1000;}
+     unsigned validatedCount() const {unsigned n=0;for(auto entry: validated)if(entry)++n;return n;}
+@@ -358,7 +364,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
+     void startDirect() {
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+-        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
++        if(scaled || mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+         mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+         if(memory)memory->release();
+@@ -697,7 +703,7 @@ public:
+         if(!surface) {
+             // Validated blank swap (all layers disabled over black): solid-fill the actual GOP.
+             PE_Video blank={};
+-            uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
++            uint32_t bw=panelWidth,bh=panelHeight;
+             uint64_t blankLength=(uint64_t)bw*bh*4;
+             if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+                blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||
+@@ -731,8 +737,8 @@ public:
+            native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
+            !nativeScanoutFormat(native_legacy_surface_format(surface),native_legacy_surface_planes(surface)) ||
+            PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+-           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||
+-           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
++           video.v_width!=panelWidth || video.v_height!=panelHeight || video.v_depth!=32 || video.v_rotate ||
++           !native_legacy_surface_bounds(panelWidth,panelHeight,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
+             native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+         }
+         // The diagnostic renderer repaints the page over the scanout until it is told the system owns the display; the GPU path needs that as much
+@@ -742,6 +748,7 @@ public:
+         }
+         noteSurface(surface,memory);
+         const bool half=nativeHalf(native_legacy_surface_format(surface),native_legacy_surface_planes(surface));
++        if(half && scaled){native_legacy_transfer_observed(kIOReturnUnsupported,request,0);return;}   // rs=2 stretches BGRA frames only
+         if(half) {
+             // Every 32nd half-float frame: the centre pixel's four raw components and the sample count, for the boot log. They tell
+             // whether a compositor writes linear or encoded values (a mid grey is 0.214 linear and 0.5 encoded).
+@@ -808,6 +815,24 @@ public:
+             finishTransfer(request);
+             return;
+         }
++        if(scaled) {
++            // rs=2 without the GPU client (early boot, or after a failed GPU copy): each panel pixel takes the nearest rendered pixel.
++            if(!native_legacy_prepare_scanout()) {
++                OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
++            }
++            const uint8_t *in=reinterpret_cast<const uint8_t *>(source->getVirtualAddress());
++            volatile uint8_t *out=reinterpret_cast<volatile uint8_t *>(bootMapping->getVirtualAddress());
++            for(uint32_t y=0;y<panelHeight;++y) {
++                const uint32_t *row=reinterpret_cast<const uint32_t *>(in+uint64_t(y*2/3)*sourceStride);
++                volatile uint32_t *to=reinterpret_cast<volatile uint32_t *>(out+uint64_t(y)*video.v_rowBytes);
++                for(uint32_t x=0;x<panelWidth;++x)to[x]=row[x*2/3]|0xff000000U;
++            }
++            __asm__ volatile("dsb sy" ::: "memory");
++            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;countFormat(8);
++            native_legacy_transfer_observed(kIOReturnSuccess,request,length);
++            finishTransfer(request);
++            return;
++        }
+         if(!native_legacy_copy_layout(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
+             bootMapping->getLength(),video.v_rowBytes,reinterpret_cast<const void *>(source->getVirtualAddress()),
+             source->getLength(),sourceStride,width,height)) {
+@@ -1125,12 +1150,17 @@ public:
+         bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
+                    mapping->getLength()==video.v_rowBytes*video.v_height;
+         if(valid) {
+-            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
++            unsigned rs=0;PE_parse_boot_argn("rs",&rs,sizeof(rs));
++            panelWidth=(uint32_t)video.v_width;panelHeight=(uint32_t)video.v_height;
++            scaled=rs==2 && !(panelWidth%3) && !(panelHeight%3);
++            const uint32_t shownWidth=scaled?panelWidth/3*2:panelWidth,shownHeight=scaled?panelHeight/3*2:panelHeight;
++            installBootDimensions(shownWidth,shownHeight);
+             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+-            valid=width==video.v_width && height==video.v_height;
++            valid=width==shownWidth && height==shownHeight;
++            if(scaled)IOLog("HOUJI RS: rendering %ux%u, stretched to the %ux%u panel\n",width,height,panelWidth,panelHeight);
+             if(valid) {
+                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
+-                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
++                valid=native_legacy_gop_mapping_observed(this,bootMapping,panelWidth,panelHeight);
+ #if defined(NATIVE_LEGACY_DEFAULT_SURFACE) && NATIVE_LEGACY_DEFAULT_SURFACE
+                 // The family calls its void slot 316 after startHardware. Our backend supplies the client's default surface.
+                 if(valid)valid=installDefaultSurface(width,height);

@@ -1,0 +1,179 @@
+diff --git a/GpuScanoutPresenter.h b/GpuScanoutPresenter.h
+--- a/GpuScanoutPresenter.h
++++ b/GpuScanoutPresenter.h
+@@ -95,6 +95,7 @@ public:
+         target_ = validScanout() && queue_ ? [device_ newBufferWithBytesNoCopy:scanout_.base length:scanout_.bytes
+                                                                        options:MTLResourceStorageModeShared deallocator:nil] : nil;
+         convert_ = nil; opaque_ = nil; convertFailed_ = false; opaqueFailed_ = false; opaque4_ = nil; opaque4Failed_ = false;
++        scale3_ = nil; scale3Failed_ = false;
+         tables_[0] = nil; tables_[1] = nil;
+         for (Source &s : sources_) s = Source{};
+         if (FILE *f = fopen("/private/var/mobile/Library/Caches/com.apple.backboardd/m2v/copy-errors.txt", "a")) {
+@@ -110,6 +111,7 @@ public:
+         if (frame.format == NGP_RGBA16F_LINEAR || frame.format == NGP_RGBA16F_ENCODED) return convert(frame);
+         if (frame.format != NGP_BGRX8888) return kBadFrame;
+         const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 4;
++        if (frame.width * 3 == scanout_.width * 2 && frame.height * 3 == scanout_.height * 2) return scale3(frame);
+         if (!frame.base || ((uintptr_t)frame.base & (page - 1)) || !frame.bytes || (frame.bytes & (page - 1)) ||
+             frame.width != scanout_.width || frame.height != scanout_.height || frame.stride < row ||
+             (size_t)frame.height > frame.bytes / frame.stride || frame.stride * (frame.height - 1) + row > frame.bytes) return kBadFrame;
+@@ -177,6 +179,29 @@ public:
+         [commands commit];
+         return finishCopy(commands);
+     }
++    // houji rs=2: a BGRA frame of two thirds of the scanout's size in each direction, stretched to it by scanout_scale3 (one thread per
++    // scanout pixel). No blit or CPU form: without the kernel the frame is refused (the display driver then copies it itself).
++    Result scale3(const Frame &frame) {
++        const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 4;
++        if (!frame.base || ((uintptr_t)frame.base & (page - 1)) || !frame.bytes || (frame.bytes & (page - 1)) || frame.stride < row ||
++            (frame.stride & 3) || (scanout_.stride & 3) || (size_t)frame.height > frame.bytes / frame.stride ||
++            frame.stride * (frame.height - 1) + row > frame.bytes) return kBadFrame;
++        if (!pipeline(scale3_, scale3Failed_, @"scanout_scale3")) return kNoResource;
++        id<MTLBuffer> source = sourceFor(frame);
++        if (!source) return kNoResource;
++        id<MTLCommandBuffer> commands = [queue_ commandBuffer];
++        id<MTLComputeCommandEncoder> encoder = commands ? [commands computeCommandEncoder] : nil;
++        if (!encoder) return kNoResource;
++        const uint32_t params[4] = {scanout_.width, scanout_.height, (uint32_t)(frame.stride / 4), (uint32_t)(scanout_.stride / 4)};
++        [encoder setComputePipelineState:scale3_];
++        [encoder setBuffer:source offset:0 atIndex:0];
++        [encoder setBuffer:target_ offset:0 atIndex:1];
++        [encoder setBytes:params length:sizeof params atIndex:3];
++        [encoder dispatchThreadgroups:MTLSizeMake((scanout_.width + 15) / 16, (scanout_.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
++        [encoder endEncoding];
++        [commands commit];
++        return finishCopy(commands);
++    }
+     // A half-float frame: one thread per pixel, 16 x 8 threads a group (the kernel skips threads past the edges).
+     Result convert(const Frame &frame) {
+         const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 8;
+@@ -260,6 +285,8 @@ private:
+     id<MTLComputePipelineState> convert_ = nil, opaque_ = nil;
+     id<MTLComputePipelineState> opaque4_ = nil;   // houji: scanout_opaque4 (hs bit 2)
+     bool opaque4Failed_ = false;
++    id<MTLComputePipelineState> scale3_ = nil;   // houji: scanout_scale3 (rs=2)
++    bool scale3Failed_ = false;
+     static unsigned houjiHs() {
+         static int hs = -1;
+         if (hs < 0) {
+diff --git a/shaders/scanout_convert.ll b/shaders/scanout_convert.ll
+--- a/shaders/scanout_convert.ll
++++ b/shaders/scanout_convert.ll
+@@ -178,10 +178,111 @@ done:
+   ret void
+ }
+ 
++; scanout_scale3 (houji, boot argument rs=2): a frame rendered at two thirds of the panel's size in each direction (800 x 1780 for
++; 1200 x 2670) to the scanout, one thread per scanout pixel. Every 3 scanout pixels of a row take source pixels 2k, the mean of 2k and
++; 2k+1, and 2k+1 (the same for rows), each channel the rounded mean of the four source pixels named; alpha 0xff as scanout_opaque.
++;   kernel void scanout_scale3(device const uint *src [[buffer(0)]], device uint *dst [[buffer(1)]], constant uint4 &p [[buffer(3)]],
++;                              uint2 gid [[thread_position_in_grid]])
++; p: scanout width, scanout height, source row pitch in words, scanout row pitch in words.
++define void @scanout_scale3(ptr addrspace(1) noundef readonly "air-buffer-no-alias" %src, ptr addrspace(1) noundef "air-buffer-no-alias" %dst, ptr addrspace(2) noundef readonly align 16 dereferenceable(16) "air-buffer-no-alias" %p, <2 x i32> noundef %gid) local_unnamed_addr #0 {
++entry:
++  %w = load i32, ptr addrspace(2) %p, align 16
++  %ph = getelementptr inbounds i32, ptr addrspace(2) %p, i64 1
++  %h = load i32, ptr addrspace(2) %ph, align 4
++  %pss = getelementptr inbounds i32, ptr addrspace(2) %p, i64 2
++  %ss = load i32, ptr addrspace(2) %pss, align 8
++  %pds = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
++  %ds = load i32, ptr addrspace(2) %pds, align 4
++  %x = extractelement <2 x i32> %gid, i64 0
++  %y = extractelement <2 x i32> %gid, i64 1
++  %inx = icmp ult i32 %x, %w
++  %iny = icmp ult i32 %y, %h
++  %in = and i1 %inx, %iny
++  br i1 %in, label %body, label %done
++
++body:
++  %kx = udiv i32 %x, 3
++  %rx = urem i32 %x, 3
++  %bx = shl i32 %kx, 1
++  %rx2 = icmp eq i32 %rx, 2
++  %rx0 = icmp eq i32 %rx, 0
++  %ax = zext i1 %rx2 to i32
++  %cx = select i1 %rx0, i32 0, i32 1
++  %sx0 = add i32 %bx, %ax
++  %sx1 = add i32 %bx, %cx
++  %ky = udiv i32 %y, 3
++  %ry = urem i32 %y, 3
++  %by = shl i32 %ky, 1
++  %ry2 = icmp eq i32 %ry, 2
++  %ry0 = icmp eq i32 %ry, 0
++  %ay = zext i1 %ry2 to i32
++  %cy = select i1 %ry0, i32 0, i32 1
++  %sy0 = add i32 %by, %ay
++  %sy1 = add i32 %by, %cy
++  %ss64 = zext i32 %ss to i64
++  %sy064 = zext i32 %sy0 to i64
++  %sy164 = zext i32 %sy1 to i64
++  %sx064 = zext i32 %sx0 to i64
++  %sx164 = zext i32 %sx1 to i64
++  %r0 = mul i64 %sy064, %ss64
++  %r1 = mul i64 %sy164, %ss64
++  %i00 = add i64 %r0, %sx064
++  %i01 = add i64 %r0, %sx164
++  %i10 = add i64 %r1, %sx064
++  %i11 = add i64 %r1, %sx164
++  %p00 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i00
++  %p01 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i01
++  %p10 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i10
++  %p11 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %i11
++  %v00 = load i32, ptr addrspace(1) %p00, align 4
++  %v01 = load i32, ptr addrspace(1) %p01, align 4
++  %v10 = load i32, ptr addrspace(1) %p10, align 4
++  %v11 = load i32, ptr addrspace(1) %p11, align 4
++  %e00 = and i32 %v00, 16711935
++  %e01 = and i32 %v01, 16711935
++  %e10 = and i32 %v10, 16711935
++  %e11 = and i32 %v11, 16711935
++  %es0 = add i32 %e00, %e01
++  %es1 = add i32 %e10, %e11
++  %es2 = add i32 %es0, %es1
++  %es3 = add i32 %es2, 131074
++  %es4 = lshr i32 %es3, 2
++  %even = and i32 %es4, 16711935
++  %h00 = lshr i32 %v00, 8
++  %h01 = lshr i32 %v01, 8
++  %h10 = lshr i32 %v10, 8
++  %h11 = lshr i32 %v11, 8
++  %o00 = and i32 %h00, 16711935
++  %o01 = and i32 %h01, 16711935
++  %o10 = and i32 %h10, 16711935
++  %o11 = and i32 %h11, 16711935
++  %os0 = add i32 %o00, %o01
++  %os1 = add i32 %o10, %o11
++  %os2 = add i32 %os0, %os1
++  %os3 = add i32 %os2, 131074
++  %os4 = lshr i32 %os3, 2
++  %os5 = and i32 %os4, 255
++  %odd = shl i32 %os5, 8
++  %mix = or i32 %even, %odd
++  %px = or i32 %mix, -16777216
++  %x64 = zext i32 %x to i64
++  %y64 = zext i32 %y to i64
++  %ds64 = zext i32 %ds to i64
++  %drow = mul i64 %y64, %ds64
++  %di = add i64 %drow, %x64
++  %dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %di
++  store i32 %px, ptr addrspace(1) %dp, align 4
++  br label %done
++
++done:
++  ret void
++}
++
++
+ attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn "frame-pointer"="all" "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" }
+ 
+ !llvm.module.flags = !{!0, !1, !2, !3, !4, !5, !6, !7, !8}
+-!air.kernel = !{!9, !22, !26}
++!air.kernel = !{!9, !22, !26, !27}
+ !air.compile_options = !{!17, !18}
+ !llvm.ident = !{!19}
+ !air.version = !{!20}
+@@ -214,3 +315,4 @@ attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn "fram
+ !24 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"gid"}
+ !25 = !{i32 2, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 3, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"p"}
+ !26 = !{ptr @scanout_opaque4, !10, !23}
++!27 = !{ptr @scanout_scale3, !10, !23}
